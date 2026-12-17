@@ -855,72 +855,50 @@ function reparentNode(nodeId, newParentId) {
   return true;
 }
 
-// ===================== 드래그 앤 드롭: 놓는 위치에 따라 자식/형제/상위 =====================
+// ===================== 드래그 앤 드롭: 노드 위에 올리면 그 노드의 자식 =====================
 
 function findDropTarget(dragId, x, y) {
   const el = document.elementsFromPoint(x, y)
     .map(e => e.closest && e.closest('.mm-node'))
-    .find(e => e && e.dataset.id !== dragId && !isDescendant(dragId, e.dataset.id));
-  if (!el) return null;
-  const target = getNode(el.dataset.id);
-  if (!target.parentId) return { el, id: target.id, zone: 'child' };
-  const r = el.getBoundingClientRect();
-  const rx = (x - r.left) / r.width, ry = (y - r.top) / r.height;
-  const onLeft = nodeHorizontalSide(target) === 'left';
-  let zone = 'child';
-  if (ry < 0.3) zone = 'before';
-  else if (ry > 0.7) zone = 'after';
-  else if (onLeft ? rx > 0.7 : rx < 0.3) zone = 'parent';
-  return { el, id: target.id, zone, onLeft };
+    .find(e => e && e.dataset.id !== dragId);
+  return el ? { el, id: el.dataset.id } : null;
 }
 
-function showDropHint(drop) {
-  if (!drop) return;
-  const cls = drop.zone === 'parent' ? (drop.onLeft ? 'drop-parent-right' : 'drop-parent-left') : 'drop-' + drop.zone;
-  drop.el.classList.add(cls);
-}
-
-// 구조를 바꾸지 않았으면 false
-function moveNode(id, targetId, zone, pointer) {
+// 접힌 노드는 가지째, 펼친 노드는 그 노드만 옮김 (하위 노드는 원래 부모에 남음)
+function moveNode(id, targetId, pointer) {
   const rootId = App.current.rootId;
-  if (id === rootId || id === targetId || isDescendant(id, targetId)) return false;
+  if (id === rootId || id === targetId) return false;
   const node = getNode(id), target = getNode(targetId);
-  if (zone === 'child' && node.parentId === targetId) return false;
+  if (node.parentId === targetId) return false;
+  const withSubtree = node.collapsed;
+  if (withSubtree && isDescendant(id, targetId)) return false;
   snapshot();
+  const left = withSubtree ? [] : node.children;
+  left.forEach(c => { getNode(c).parentId = node.parentId; });
   if (node.parentId) {
-    const old = getNode(node.parentId);
-    old.children = old.children.filter(c => c !== id);
+    const siblings = getNode(node.parentId).children;
+    siblings.splice(siblings.indexOf(id), 1, ...left);
   }
-  if (zone === 'child') {
-    target.children.push(id);
-    target.collapsed = false;
-    node.parentId = targetId;
-  } else {
-    const parent = getNode(target.parentId);
-    const i = parent.children.indexOf(targetId);
-    if (zone === 'parent') {
-      parent.children[i] = id;
-      node.children.push(targetId);
-      node.collapsed = false;
-      target.parentId = id;
-    } else {
-      parent.children.splice(zone === 'before' ? i : i + 1, 0, id);
-    }
-    node.parentId = parent.id;
-  }
-  // 중심 노드의 직계 자식은 x로 좌우, y로 순서가 정해짐
-  if (node.parentId === rootId) {
-    const root = getNode(rootId);
-    if (targetId === rootId) {
-      node.x = root.x + (pointer.x < root.x ? -1 : 1);
-    } else {
-      node.x = target.x;
-      node.y = target.y + (zone === 'before' ? -0.5 : zone === 'after' ? 0.5 : 0);
-    }
+  if (!withSubtree) node.children = [];
+  target.children.push(id);
+  target.collapsed = false;
+  node.parentId = targetId;
+  // 중심 노드의 직계 자식은 놓은 쪽(좌/우)으로 뻗음
+  if (targetId === rootId) {
+    node.x = target.x + (pointer.x < target.x ? -1 : 1);
+    node.y = pointer.y;
   }
   render();
   autoArrange({ afterDrop: true });
   return true;
+}
+
+function shiftDescendants(id, dx, dy) {
+  getNode(id).children.forEach(c => {
+    const n = getNode(c);
+    n.x += dx; n.y += dy;
+    shiftDescendants(c, dx, dy);
+  });
 }
 
 // ===================== 자동 정렬 (버튼으로 실행) =====================
@@ -1033,6 +1011,7 @@ function render() {
   Object.values(App.current.nodes).forEach(n => {
     if (isHiddenByCollapse(n.id)) return;
     nodesLayer.appendChild(buildNodeEl(n));
+    if (n.children.length > 0) addCollapseBadge(n);
   });
 
   const lineStyle = App.current.lineStyle || 'elbow';
@@ -1261,26 +1240,29 @@ function buildNodeEl(n) {
   el.appendChild(handle);
 
   attachNodeEvents(el, n.id, span, handle);
-
-  if (n.children.length > 0) {
-    const badge = document.createElement('div');
-    badge.className = 'mm-collapse-badge';
-    badge.textContent = n.collapsed ? '+' + countDescendants(n.id) : '−';
-    const half = measuredHalfWidth(n.id);
-    const badgeX = side === 'left' ? n.x - half * 2 - 14 : side === 'right' ? n.x + half * 2 + 14 : n.x + 60;
-    badge.style.left = (badgeX + OFFSET) + 'px';
-    badge.style.top = (n.y + OFFSET) + 'px';
-    badge.addEventListener('pointerdown', (e) => e.stopPropagation());
-    badge.addEventListener('click', (e) => {
-      e.stopPropagation();
-      snapshot();
-      n.collapsed = !n.collapsed;
-      render();
-      persistCurrentProject();
-    });
-    document.getElementById('nodes-layer').appendChild(badge);
-  }
   return el;
+}
+
+// 노드가 화면에 붙은 뒤에 호출해야 실제 너비를 재서 버튼이 노드에 가려지지 않음
+function addCollapseBadge(n) {
+  const side = nodeHorizontalSide(n);
+  const half = measuredHalfWidth(n.id);
+  const badge = document.createElement('div');
+  badge.className = 'mm-collapse-badge';
+  badge.textContent = n.collapsed ? '+' + countDescendants(n.id) : '−';
+  badge.title = n.collapsed ? '펼치기' : '접기';
+  const badgeX = side === 'left' ? n.x - half * 2 - 18 : side === 'right' ? n.x + half * 2 + 18 : n.x + half + 18;
+  badge.style.left = (badgeX + OFFSET) + 'px';
+  badge.style.top = (n.y + OFFSET) + 'px';
+  badge.addEventListener('pointerdown', (e) => e.stopPropagation());
+  badge.addEventListener('click', (e) => {
+    e.stopPropagation();
+    snapshot();
+    n.collapsed = !n.collapsed;
+    render();
+    persistCurrentProject();
+  });
+  document.getElementById('nodes-layer').appendChild(badge);
 }
 
 function countDescendants(id) {
@@ -1473,7 +1455,8 @@ document.addEventListener('pointermove', (e) => {
     if (dragState.moved && dragState.id !== App.current.rootId) {
       const own = document.querySelector(`.mm-node[data-id="${dragState.id}"]`);
       if (own) own.classList.add('dragging');
-      showDropHint(findDropTarget(dragState.id, e.clientX, e.clientY));
+      const drop = findDropTarget(dragState.id, e.clientX, e.clientY);
+      if (drop) drop.el.classList.add('drop-child');
     }
     return;
   }
@@ -1540,11 +1523,15 @@ document.addEventListener('pointerup', (e) => {
       const node = getNode(id);
       const newX = node.x, newY = node.y;
       node.x = origX; node.y = origY; // 실행취소가 원래 위치로 돌아가도록
-      if (!drop || !moveNode(id, drop.id, drop.zone, screenToCanvas(e.clientX, e.clientY))) {
+      if (!drop) {
+        // 빈 곳에 놓으면 위치만 이동 (접힌 가지는 함께)
         snapshot();
         node.x = newX; node.y = newY;
+        if (node.collapsed) shiftDescendants(id, newX - origX, newY - origY);
         render();
         persistCurrentProject();
+      } else if (!moveNode(id, drop.id, screenToCanvas(e.clientX, e.clientY))) {
+        render(); // 옮길 수 없는 곳이면 제자리로
       }
     }
     return;
@@ -1676,9 +1663,10 @@ function fitView() {
   });
 
   const PAD = 60;
-  const toolbarH = document.getElementById('toolbar')?.offsetHeight || 48;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight - toolbarH;
+  // pan은 캔버스 영역 기준 좌표
+  const wrap = document.getElementById('canvas-wrap');
+  const vw = wrap.clientWidth;
+  const vh = wrap.clientHeight;
   const contentW = maxX - minX || 1;
   const contentH = maxY - minY || 1;
 
@@ -1686,7 +1674,7 @@ function fitView() {
   App.zoom = Math.max(0.2, newZoom);
   App.pan = {
     x: vw / 2 - App.zoom * (minX + maxX) / 2,
-    y: toolbarH + vh / 2 - App.zoom * (minY + maxY) / 2,
+    y: vh / 2 - App.zoom * (minY + maxY) / 2,
   };
   updateZoomTransform();
 }
