@@ -101,10 +101,11 @@
           <option value="'Courier New', monospace">고정폭(monospace)</option>
           <option value="'Comic Sans MS', cursive">손글씨체</option>
         </select>
-        <button id="btn-bold" title="굵게">B</button>
+        <button id="btn-bold" title="굵게 (Ctrl+B)" style="font-weight:700">B</button>
         <button id="btn-font-minus" title="글자 작게">A-</button>
         <button id="btn-font-plus" title="글자 크게">A+</button>
-        <label title="글자색" style="display:flex;align-items:center;gap:2px;cursor:pointer;font-size:12px">A<input type="color" id="font-color-custom" title="글자색" style="width:22px;height:22px;padding:1px;border:none;cursor:pointer"></label>
+        <div id="font-color-swatches" class="swatches" style="display:inline-flex"></div>
+        <label title="글자색 직접 선택" style="display:flex;align-items:center;gap:2px;cursor:pointer;font-size:12px">A<input type="color" id="font-color-custom" title="글자색" style="width:22px;height:22px;padding:1px;border:none;cursor:pointer"></label>
         <button id="btn-font-color-reset" title="글자색 기본값으로 초기화" style="font-size:11px">A↺</button>
         <button id="btn-align-auto" title="자동 정렬 (왼쪽 가지는 오른쪽 정렬, 오른쪽 가지는 왼쪽 정렬)">🔀</button>
         <button id="btn-align-left" title="왼쪽 정렬로 고정">⬅</button>

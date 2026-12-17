@@ -1760,6 +1760,24 @@ document.getElementById('btn-font-color-reset').addEventListener('click', () => 
   applyToSelected(n => n.fontColor = null);
 });
 
+// 글자색 샘플 스와치 생성
+(function() {
+  const FONT_COLORS = ['#1f2330','#ffffff','#e03131','#2f9e44','#1971c2','#f08c00','#7048e8','#f06595','#495057','#adb5bd'];
+  const wrap = document.getElementById('font-color-swatches');
+  FONT_COLORS.forEach(c => {
+    const sw = document.createElement('div');
+    sw.className = 'swatch';
+    sw.style.background = c;
+    sw.style.border = c === '#ffffff' ? '1px solid #ccc' : '1px solid transparent';
+    sw.title = c;
+    sw.addEventListener('click', () => {
+      applyToSelected(n => n.fontColor = c);
+      document.getElementById('font-color-custom').value = c;
+    });
+    wrap.appendChild(sw);
+  });
+})();
+
 document.getElementById('btn-icon').addEventListener('click', (e) => {
   const popup = document.getElementById('icon-popup');
   if (!popup.classList.contains('hidden')) { popup.classList.add('hidden'); return; }
@@ -1865,6 +1883,7 @@ document.addEventListener('keydown', (e) => {
   // Ctrl+X: 전체보기, Ctrl+Q: 자동정렬, Ctrl+C: 복사, Ctrl+V: 붙여넣기 (선택 없어도 동작)
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') { e.preventDefault(); fitView(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'q') { e.preventDefault(); autoArrange(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); applyToSelected(n => n.bold = !n.bold); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelectedNodes(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteNodes(); return; }
 
