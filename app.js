@@ -1942,6 +1942,7 @@ document.getElementById('line-style-select').addEventListener('change', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (!App.current) return;
+  if (document.getElementById('shortcut-dialog').open) return; // 안내창이 열려 있으면 노드를 건드리지 않음
   const active = document.activeElement;
   if (active && active.isContentEditable) return;
   if (active && (active.tagName === 'INPUT' || active.tagName === 'SELECT')) return;
@@ -1987,6 +1988,10 @@ document.getElementById('btn-delete-node').addEventListener('click', () => delet
 document.getElementById('btn-undo').addEventListener('click', undo);
 document.getElementById('btn-redo').addEventListener('click', redo);
 document.getElementById('btn-home').addEventListener('click', goHome);
+const shortcutDialog = document.getElementById('shortcut-dialog');
+document.getElementById('btn-shortcuts').addEventListener('click', () => shortcutDialog.showModal());
+document.getElementById('btn-shortcuts-close').addEventListener('click', () => shortcutDialog.close());
+shortcutDialog.addEventListener('click', (e) => { if (e.target === shortcutDialog) shortcutDialog.close(); }); // 바깥 클릭
 document.getElementById('btn-collapse-all').addEventListener('click', collapseAll);
 document.getElementById('btn-expand-all').addEventListener('click', expandAll);
 

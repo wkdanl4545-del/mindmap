@@ -151,8 +151,51 @@
     <span id="zoom-level">100%</span>
     <button id="btn-zoom-in">+</button>
     <button id="btn-zoom-reset" title="전체보기 (Ctrl+X)">⤢ 전체보기</button>
+    <button id="btn-shortcuts" title="단축키 목록 보기">⌨ 단축키</button>
   </div>
 </div>
+
+<!-- 단축키 안내 -->
+<dialog id="shortcut-dialog">
+  <div class="shortcut-body">
+    <div class="shortcut-head">
+      <strong>단축키 안내</strong>
+      <button id="btn-shortcuts-close" title="닫기 (Esc)">✕</button>
+    </div>
+    <h4>노드</h4>
+    <dl>
+      <dt><kbd>Tab</kbd></dt><dd>자식 노드 추가</dd>
+      <dt><kbd>Enter</kbd></dt><dd>형제 노드 추가</dd>
+      <dt><kbd>F2</kbd></dt><dd>이름 바꾸기</dd>
+      <dt><kbd>Delete</kbd></dt><dd>삭제</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>V</kbd></dt><dd>복사 / 붙여넣기</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>B</kbd></dt><dd>글자 굵게</dd>
+      <dt><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd></dt><dd>노드 사이 이동</dd>
+    </dl>
+    <h4>글자 입력 중</h4>
+    <dl>
+      <dt><kbd>Enter</kbd> / <kbd>Esc</kbd></dt><dd>입력 완료</dd>
+      <dt><kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>줄바꿈</dd>
+    </dl>
+    <h4>화면과 파일</h4>
+    <dl>
+      <dt><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></dt><dd>실행취소 / 다시실행</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>X</kbd></dt><dd>전체보기</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>Q</kbd></dt><dd>자동 정렬</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>S</kbd></dt><dd>저장</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></dt><dd>다른 이름으로 저장</dd>
+    </dl>
+    <h4>마우스</h4>
+    <dl>
+      <dt>노드를 노드 위에 놓기</dt><dd>자식으로 이동 (접힌 노드는 가지째)</dd>
+      <dt>노드 더블클릭</dt><dd>이름 바꾸기</dd>
+      <dt>우클릭</dt><dd>메뉴</dd>
+      <dt><kbd>Ctrl</kbd>+클릭 / 드래그</dt><dd>여러 노드 선택</dd>
+      <dt>빈 곳 드래그</dt><dd>화면 이동</dd>
+      <dt>휠</dt><dd>확대 / 축소</dd>
+    </dl>
+  </div>
+</dialog>
 
 <!-- 아이콘 선택 팝업 -->
 <div id="icon-popup" class="popup hidden"></div>
