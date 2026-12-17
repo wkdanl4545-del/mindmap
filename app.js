@@ -1045,7 +1045,7 @@ function render() {
     Object.values(App.current.nodes).forEach(n => {
       if (!n.parentId) return;
       const parent = getNode(n.parentId);
-      if (parent.collapsed) return;
+      if (isHiddenByCollapse(n.id)) return; // 조상이 접힌 경우까지 포함
       const dir = n.x >= parent.x ? 1 : -1;
       const x1 = parent.id === App.current.rootId
         ? parent.x + dir * measuredHalfWidth(parent.id)
@@ -1650,7 +1650,7 @@ function fitView() {
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   nodes.forEach(n => {
-    const el = document.getElementById('node-' + n.id);
+    const el = document.querySelector(`.mm-node[data-id="${n.id}"]`);
     const w = el ? el.offsetWidth : 120;
     const h = el ? el.offsetHeight : 40;
     const side = nodeHorizontalSide(n);
