@@ -595,7 +595,7 @@ function makeNode(id, parentId, opts) {
   return Object.assign({
     id, parentId, children: [], text: '새 노드', x: 0, y: 0,
     bg: '#4a63e7', borderColor: null, borderWidth: 2, shape: 'rounded', bold: false, fontSize: 14,
-    fontFamily: DEFAULT_FONT, textAlign: 'auto', icon: '', image: null, collapsed: false
+    fontFamily: DEFAULT_FONT, fontColor: null, textAlign: 'auto', icon: '', image: null, collapsed: false
   }, opts);
 }
 
@@ -722,6 +722,99 @@ function nodeDepth(id) {
   return d;
 }
 
+// ---- 복사/붙여넣기 ----
+let _clipboard = null;
+function copySelectedNodes() {
+  const ids = App.selectedIds.size ? Array.from(App.selectedIds) : (App.selectedNodeId ? [App.selectedNodeId] : []);
+  if (!ids.length) return;
+  _clipboard = ids.map(id => JSON.parse(JSON.stringify(getNode(id))));
+  showToast(`${ids.length}개 노드 복사됨 (Ctrl+V로 붙여넣기)`);
+}
+function pasteNodes() {
+  if (!_clipboard || !_clipboard.length || !App.current) return;
+  snapshot();
+  const offset = 60;
+  const idMap = {};
+  _clipboard.forEach(src => {
+    const newId = 'n' + Date.now() + Math.random().toString(36).slice(2, 6);
+    idMap[src.id] = newId;
+  });
+  const pasted = [];
+  _clipboard.forEach(src => {
+    const newId = idMap[src.id];
+    const parentId = src.parentId && idMap[src.parentId] ? idMap[src.parentId] : App.selectedNodeId || App.current.rootId;
+    const parent = getNode(parentId);
+    const newNode = Object.assign({}, src, {
+      id: newId, parentId,
+      children: src.children.map(c => idMap[c] || c).filter(c => idMap[c]),
+      x: src.x + offset, y: src.y + offset
+    });
+    App.current.nodes[newId] = newNode;
+    if (parent && !parent.children.includes(newId)) parent.children.push(newId);
+    pasted.push(newId);
+  });
+  App.selectedNodeId = pasted[0];
+  App.selectedIds = new Set(pasted);
+  render();
+  persistCurrentProject();
+  showToast(`${pasted.length}개 노드 붙여넣기 완료`);
+}
+
+// ---- 전체 접기/펼치기 ----
+function collapseAll() {
+  if (!App.current) return;
+  snapshot();
+  Object.values(App.current.nodes).forEach(n => { if (n.children.length) n.collapsed = true; });
+  render();
+  persistCurrentProject();
+}
+function expandAll() {
+  if (!App.current) return;
+  snapshot();
+  Object.values(App.current.nodes).forEach(n => { n.collapsed = false; });
+  render();
+  persistCurrentProject();
+}
+
+// ---- 방향키 노드 탐색 ----
+function navigateByArrow(id, key) {
+  const n = getNode(id);
+  if (!n) return;
+  let target = null;
+  if (key === 'ArrowLeft') {
+    if (n.parentId && nodeHorizontalSide(n) !== 'right') target = n.parentId;
+    else if (n.children.length) target = n.children.find(c => nodeHorizontalSide(getNode(c)) === 'left') || null;
+  } else if (key === 'ArrowRight') {
+    if (n.parentId && nodeHorizontalSide(n) === 'right') target = n.parentId;
+    else if (n.children.length) target = n.children.find(c => nodeHorizontalSide(getNode(c)) === 'right') || n.children[0];
+  } else if (key === 'ArrowUp' || key === 'ArrowDown') {
+    if (n.parentId) {
+      const siblings = getNode(n.parentId).children;
+      const idx = siblings.indexOf(id);
+      target = key === 'ArrowUp' ? siblings[idx - 1] : siblings[idx + 1];
+    }
+  }
+  if (target && getNode(target)) {
+    App.selectedNodeId = target;
+    App.selectedIds = new Set([target]);
+    render();
+    scrollNodeIntoView(target);
+  }
+}
+function scrollNodeIntoView(id) {
+  const n = getNode(id);
+  if (!n) return;
+  const vx = App.pan.x + App.zoom * (n.x + 2000);
+  const vy = App.pan.y + App.zoom * (n.y + 2000);
+  const margin = 100;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  if (vx < margin || vx > vw - margin || vy < margin || vy > vh - margin) {
+    App.pan.x += vw / 2 - vx;
+    App.pan.y += vh / 2 - vy;
+    updateZoomTransform();
+  }
+}
+
 function nodeSide(parentId) {
   const root = getNode(App.current.rootId);
   if (parentId === App.current.rootId) {
@@ -832,7 +925,8 @@ function autoArrange() {
   floating.forEach((n, i) => { n.x = (i - floating.length / 2) * 200; n.y = 320; });
 
   render();
-  fitView();
+  // DOM 레이아웃이 완료된 후 fitView 실행 (offsetWidth 정확도 보장)
+  requestAnimationFrame(() => requestAnimationFrame(fitView));
   persistCurrentProject();
 }
 
@@ -1051,10 +1145,10 @@ function buildNodeEl(n) {
     el.style.background = 'transparent';
     el.style.borderColor = 'transparent';
     el.style.borderWidth = '0px';
-    el.style.color = n.bg || '#1f2330';
+    el.style.color = n.fontColor || n.bg || '#1f2330';
   } else {
     el.style.background = n.bg || '#ffffff';
-    el.style.color = isDark(n.bg) ? '#fff' : '#1f2330';
+    el.style.color = n.fontColor || (isDark(n.bg) ? '#fff' : '#1f2330');
     el.style.borderColor = n.borderColor || (n.bg ? 'transparent' : '#c2c5cc');
     el.style.borderWidth = (n.borderWidth ?? 2) + 'px';
   }
@@ -1475,7 +1569,8 @@ function updateZoomTransform() {
 
 function fitView() {
   if (!App.current) return;
-  const nodes = Object.values(App.current.nodes);
+  // 접힌 서브트리의 숨겨진 노드는 제외 (이전 위치로 bounding box가 틀어지는 문제 방지)
+  const nodes = Object.values(App.current.nodes).filter(n => !isHiddenByCollapse(n.id));
   if (!nodes.length) return;
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -1602,6 +1697,7 @@ function updateToolbarForSelection() {
   document.getElementById('border-custom').value = (n && n.borderColor) || '#000000';
   document.getElementById('border-width-select').value = String((n && n.borderWidth) ?? 2);
   document.getElementById('font-family-select').value = (n && n.fontFamily) || DEFAULT_FONT;
+  document.getElementById('font-color-custom').value = (n && n.fontColor) || '#1f2330';
   const align = (n && (n.textAlign === 'left' || n.textAlign === 'right')) ? n.textAlign : 'auto';
   document.getElementById('btn-align-auto').classList.toggle('selected', align === 'auto');
   document.getElementById('btn-align-left').classList.toggle('selected', align === 'left');
@@ -1656,6 +1752,12 @@ document.getElementById('btn-align-left').addEventListener('click', () => {
 });
 document.getElementById('btn-align-right').addEventListener('click', () => {
   applyToSelected(n => n.textAlign = 'right');
+});
+document.getElementById('font-color-custom').addEventListener('input', (e) => {
+  applyToSelected(n => n.fontColor = e.target.value);
+});
+document.getElementById('btn-font-color-reset').addEventListener('click', () => {
+  applyToSelected(n => n.fontColor = null);
 });
 
 document.getElementById('btn-icon').addEventListener('click', (e) => {
@@ -1760,6 +1862,12 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
+  // Ctrl+X: 전체보기, Ctrl+Q: 자동정렬, Ctrl+C: 복사, Ctrl+V: 붙여넣기 (선택 없어도 동작)
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') { e.preventDefault(); fitView(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'q') { e.preventDefault(); autoArrange(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelectedNodes(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteNodes(); return; }
+
   if (!App.selectedNodeId) return;
 
   if (e.key === 'Tab') { e.preventDefault(); addChildNode(App.selectedNodeId); }
@@ -1768,6 +1876,10 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'F2') { e.preventDefault(); focusNodeText(App.selectedNodeId, true); }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
+  // 방향키: 연결된 노드 간 이동
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault(); navigateByArrow(App.selectedNodeId, e.key);
+  }
 });
 
 // ===================== 툴바 버튼 바인딩 =====================
@@ -1778,6 +1890,8 @@ document.getElementById('btn-delete-node').addEventListener('click', () => delet
 document.getElementById('btn-undo').addEventListener('click', undo);
 document.getElementById('btn-redo').addEventListener('click', redo);
 document.getElementById('btn-home').addEventListener('click', goHome);
+document.getElementById('btn-collapse-all').addEventListener('click', collapseAll);
+document.getElementById('btn-expand-all').addEventListener('click', expandAll);
 
 document.getElementById('btn-toolbar-more').addEventListener('click', (e) => {
   e.stopPropagation();
@@ -1900,10 +2014,18 @@ function buildExportSvg() {
   const nodes = Object.values(App.current.nodes).filter(n => !isHiddenByCollapse(n.id));
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   nodes.forEach(n => {
-    if (n.x < minX) minX = n.x; if (n.x > maxX) maxX = n.x;
-    if (n.y < minY) minY = n.y; if (n.y > maxY) maxY = n.y;
+    const side = nodeHorizontalSide(n);
+    const liveEl = document.querySelector(`.mm-node[data-id="${n.id}"]`);
+    const nw = liveEl ? liveEl.offsetWidth : Math.max(60, n.text.length * (n.fontSize||14) * 0.62 + 32);
+    const nh = liveEl ? liveEl.offsetHeight : (n.fontSize||14) * 2 + 16;
+    const nLeft  = side === 'left' ? n.x - nw : side === 'center' ? n.x - nw/2 : n.x;
+    const nRight = side === 'right' ? n.x + nw : side === 'center' ? n.x + nw/2 : n.x;
+    if (nLeft  < minX) minX = nLeft;
+    if (nRight > maxX) maxX = nRight;
+    if (n.y - nh/2 < minY) minY = n.y - nh/2;
+    if (n.y + nh/2 > maxY) maxY = n.y + nh/2;
   });
-  minX -= 200; maxX += 200; minY -= 100; maxY += 100;
+  minX -= 60; maxX += 60; minY -= 60; maxY += 60;
   const w = maxX - minX, h = maxY - minY;
 
   const theme = THEMES.find(t => t.id === App.current.theme) || THEMES[0];
@@ -1945,7 +2067,7 @@ function buildExportSvg() {
   nodes.forEach(n => {
     const side = nodeHorizontalSide(n);
     const anchorX = n.x - minX, y = n.y - minY;
-    const textColor = isDark(n.bg) ? '#fff' : '#1f2330';
+    const textColor = n.fontColor || (isDark(n.bg) ? '#fff' : '#1f2330');
     const label = escapeHtml((n.icon ? n.icon + ' ' : '') + n.text);
     const liveEl = document.querySelector(`.mm-node[data-id="${n.id}"]`);
     const approxW = liveEl ? liveEl.offsetWidth : Math.max(50, label.length * (n.fontSize||14) * 0.62 + 24);
