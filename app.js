@@ -855,6 +855,74 @@ function reparentNode(nodeId, newParentId) {
   return true;
 }
 
+// ===================== 드래그 앤 드롭: 놓는 위치에 따라 자식/형제/상위 =====================
+
+function findDropTarget(dragId, x, y) {
+  const el = document.elementsFromPoint(x, y)
+    .map(e => e.closest && e.closest('.mm-node'))
+    .find(e => e && e.dataset.id !== dragId && !isDescendant(dragId, e.dataset.id));
+  if (!el) return null;
+  const target = getNode(el.dataset.id);
+  if (!target.parentId) return { el, id: target.id, zone: 'child' };
+  const r = el.getBoundingClientRect();
+  const rx = (x - r.left) / r.width, ry = (y - r.top) / r.height;
+  const onLeft = nodeHorizontalSide(target) === 'left';
+  let zone = 'child';
+  if (ry < 0.3) zone = 'before';
+  else if (ry > 0.7) zone = 'after';
+  else if (onLeft ? rx > 0.7 : rx < 0.3) zone = 'parent';
+  return { el, id: target.id, zone, onLeft };
+}
+
+function showDropHint(drop) {
+  if (!drop) return;
+  const cls = drop.zone === 'parent' ? (drop.onLeft ? 'drop-parent-right' : 'drop-parent-left') : 'drop-' + drop.zone;
+  drop.el.classList.add(cls);
+}
+
+// 구조를 바꾸지 않았으면 false
+function moveNode(id, targetId, zone, pointer) {
+  const rootId = App.current.rootId;
+  if (id === rootId || id === targetId || isDescendant(id, targetId)) return false;
+  const node = getNode(id), target = getNode(targetId);
+  if (zone === 'child' && node.parentId === targetId) return false;
+  snapshot();
+  if (node.parentId) {
+    const old = getNode(node.parentId);
+    old.children = old.children.filter(c => c !== id);
+  }
+  if (zone === 'child') {
+    target.children.push(id);
+    target.collapsed = false;
+    node.parentId = targetId;
+  } else {
+    const parent = getNode(target.parentId);
+    const i = parent.children.indexOf(targetId);
+    if (zone === 'parent') {
+      parent.children[i] = id;
+      node.children.push(targetId);
+      node.collapsed = false;
+      target.parentId = id;
+    } else {
+      parent.children.splice(zone === 'before' ? i : i + 1, 0, id);
+    }
+    node.parentId = parent.id;
+  }
+  // 중심 노드의 직계 자식은 x로 좌우, y로 순서가 정해짐
+  if (node.parentId === rootId) {
+    const root = getNode(rootId);
+    if (targetId === rootId) {
+      node.x = root.x + (pointer.x < root.x ? -1 : 1);
+    } else {
+      node.x = target.x;
+      node.y = target.y + (zone === 'before' ? -0.5 : zone === 'after' ? 0.5 : 0);
+    }
+  }
+  render();
+  autoArrange({ afterDrop: true });
+  return true;
+}
+
 // ===================== 자동 정렬 (버튼으로 실행) =====================
 
 const H_GAP = 90, V_GAP = 16, NODE_H = 44;
@@ -869,16 +937,20 @@ function subtreeWeight(id, memo) {
   return w;
 }
 
-function autoArrange() {
-  snapshot();
+function autoArrange(opts) {
+  // 드롭 직후 정렬: 화면 배율·중심 노드 위치·좌우 배치를 유지 (실행취소 기록은 moveNode가 남김)
+  const afterDrop = !!(opts && opts.afterDrop === true);
+  if (!afterDrop) snapshot();
   const memo = new Map();
   const root = getNode(App.current.rootId);
+  const keepX = afterDrop ? root.x : 0, keepY = afterDrop ? root.y : 0;
+  root.children.forEach(id => { getNode(id).x -= root.x; getNode(id).y -= root.y; });
   root.x = 0; root.y = 0;
   const kids = root.children.slice();
   const left = [], right = [];
   kids.forEach(id => ((getNode(id).x < root.x ? left : right).push(id)));
   // 모두 한쪽으로 몰려있으면 교대로 재배분
-  if (left.length === 0 || right.length === 0) {
+  if (!afterDrop && (left.length === 0 || right.length === 0)) {
     left.length = 0; right.length = 0;
     [...kids].sort((a, b) => getNode(a).y - getNode(b).y)
              .forEach((id, i) => (i % 2 === 0 ? right : left).push(id));
@@ -908,7 +980,8 @@ function autoArrange() {
       n.x = dir * Math.max(baseX, Math.abs(parentFarEdge) + H_GAP);
     }
     n.y = yCenter;
-    if (n.collapsed || n.children.length === 0) return;
+    // 접힌 가지의 숨은 노드도 함께 옮겨야 펼쳤을 때 제자리에 있음
+    if (n.children.length === 0) return;
     const totalWeight = n.children.reduce((s, c) => s + subtreeWeight(c, memo), 0) || 1;
     let cursor = yCenter - totalWeight * (NODE_H + V_GAP) / 2;
     n.children.forEach(cid => {
@@ -919,6 +992,14 @@ function autoArrange() {
   }
   place(right, 1);
   place(left, -1);
+
+  if (afterDrop) {
+    const shift = id => { const n = getNode(id); n.x += keepX; n.y += keepY; n.children.forEach(shift); };
+    shift(root.id);
+    render();
+    persistCurrentProject();
+    return;
+  }
 
   // 루트에 연결되지 않은 떠 있는 노드들은 아래쪽에 가로로 나열
   const floating = Object.values(App.current.nodes).filter(n => !n.parentId && n.id !== App.current.rootId);
@@ -1389,6 +1470,11 @@ document.addEventListener('pointermove', (e) => {
     n.x = dragState.origX + dx;
     n.y = dragState.origY + dy;
     render();
+    if (dragState.moved && dragState.id !== App.current.rootId) {
+      const own = document.querySelector(`.mm-node[data-id="${dragState.id}"]`);
+      if (own) own.classList.add('dragging');
+      showDropHint(findDropTarget(dragState.id, e.clientX, e.clientY));
+    }
     return;
   }
   if (connectState) {
@@ -1447,18 +1533,20 @@ document.addEventListener('pointerup', (e) => {
   if (activePointers.size < 2) pinchState = null;
 
   if (dragState) {
-    const { id, moved } = dragState;
+    const { id, moved, origX, origY } = dragState;
+    dragState = null;
     if (moved) {
-      const target = document.elementFromPoint(e.clientX, e.clientY);
-      const targetNodeEl = target && target.closest && target.closest('.mm-node');
-      if (targetNodeEl && targetNodeEl.dataset.id !== id) {
-        reparentNode(id, targetNodeEl.dataset.id);
-      } else {
+      const drop = id !== App.current.rootId ? findDropTarget(id, e.clientX, e.clientY) : null;
+      const node = getNode(id);
+      const newX = node.x, newY = node.y;
+      node.x = origX; node.y = origY; // 실행취소가 원래 위치로 돌아가도록
+      if (!drop || !moveNode(id, drop.id, drop.zone, screenToCanvas(e.clientX, e.clientY))) {
+        snapshot();
+        node.x = newX; node.y = newY;
         render();
         persistCurrentProject();
       }
     }
-    dragState = null;
     return;
   }
   if (connectState) {
