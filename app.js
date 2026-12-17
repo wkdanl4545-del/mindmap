@@ -1707,9 +1707,9 @@ function openContextMenuForNode(id, clientX, clientY) {
   const n = getNode(id);
   const theme = THEMES.find(t => t.id === App.current.theme) || THEMES[0];
 
-  menu.appendChild(cmItem('➕ 자식 노드 추가', () => addChildNode(id)));
-  menu.appendChild(cmItem('➕ 형제 노드 추가', () => addSiblingNode(id)));
-  menu.appendChild(cmItem('✏️ 이름 바꾸기', () => focusNodeText(id, true)));
+  menu.appendChild(cmItem('➕ 자식 노드 추가', () => addChildNode(id))).title = '단축키: Tab';
+  menu.appendChild(cmItem('➕ 형제 노드 추가', () => addSiblingNode(id))).title = '단축키: Enter';
+  menu.appendChild(cmItem('✏️ 이름 바꾸기', () => focusNodeText(id, true))).title = '단축키: F2';
   if (n.children.length > 0) {
     menu.appendChild(cmItem(n.collapsed ? '➕ 펼치기' : '➖ 접기', () => {
       snapshot(); n.collapsed = !n.collapsed; render(); persistCurrentProject();
@@ -1734,7 +1734,7 @@ function openContextMenuForNode(id, clientX, clientY) {
 
   const sep2 = document.createElement('div'); sep2.className = 'cm-sep'; menu.appendChild(sep2);
   if (id !== App.current.rootId) {
-    menu.appendChild(cmItem('🗑 삭제', () => deleteNode(id), true));
+    menu.appendChild(cmItem('🗑 삭제', () => deleteNode(id), true)).title = '단축키: Delete';
   }
   placeContextMenu(clientX, clientY);
 }
@@ -1743,7 +1743,7 @@ function openContextMenuForCanvas(canvasX, canvasY, clientX, clientY) {
   const menu = document.getElementById('context-menu');
   menu.innerHTML = '';
   menu.appendChild(cmItem('➕ 새 노드 추가', () => createFloatingNode(canvasX, canvasY)));
-  menu.appendChild(cmItem('🧹 전체 자동 정렬', () => autoArrange()));
+  menu.appendChild(cmItem('🧹 전체 자동 정렬', () => autoArrange())).title = '단축키: Ctrl+Q';
   placeContextMenu(clientX, clientY);
 }
 
@@ -1963,14 +1963,16 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelectedNodes(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteNodes(); return; }
 
+  // 실행취소/다시실행은 선택 없어도 동작
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+
   if (!App.selectedNodeId) return;
 
   if (e.key === 'Tab') { e.preventDefault(); addChildNode(App.selectedNodeId); }
   else if (e.key === 'Enter') { e.preventDefault(); addSiblingNode(App.selectedNodeId); }
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelectedNodes(); }
   else if (e.key === 'F2') { e.preventDefault(); focusNodeText(App.selectedNodeId, true); }
-  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
-  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
   // 방향키: 연결된 노드 간 이동
   else if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault(); navigateByArrow(App.selectedNodeId, e.key);
