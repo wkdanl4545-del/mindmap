@@ -664,6 +664,19 @@ function createFloatingNode(x, y) {
   focusNodeText(id, true);
 }
 
+// 화면 가운데에 선 없는 노드를 만듦. 다른 노드와 겹치면 아래 빈자리를 찾음
+function addStandaloneNode() {
+  if (!App.current) return;
+  const r = document.getElementById('canvas-wrap').getBoundingClientRect();
+  const boxes = Array.from(document.querySelectorAll('.mm-node'), el => el.getBoundingClientRect());
+  const x = r.left + r.width / 2, halfW = 90 * App.zoom, halfH = 26 * App.zoom;
+  let y = r.top + r.height / 2;
+  while (boxes.some(b => b.left < x + halfW && b.right > x - halfW && b.top < y + halfH && b.bottom > y - halfH)) y += halfH;
+  const p = screenToCanvas(x, y);
+  createFloatingNode(p.x, p.y);
+  scrollNodeIntoView(App.selectedNodeId);
+}
+
 function deleteNode(nodeId) {
   if (nodeId === App.current.rootId) { alert('중심 주제는 삭제할 수 없습니다.'); return; }
   const node = getNode(nodeId);
@@ -981,7 +994,15 @@ function autoArrange(opts) {
 
   // 루트에 연결되지 않은 떠 있는 노드들은 아래쪽에 가로로 나열
   const floating = Object.values(App.current.nodes).filter(n => !n.parentId && n.id !== App.current.rootId);
-  floating.forEach((n, i) => { n.x = (i - floating.length / 2) * 200; n.y = 320; });
+  // 가지와 겹치지 않도록 화면에 보이는 가지의 맨 아래보다 밑에 둠
+  const bottom = Math.max(...Object.values(App.current.nodes)
+    .filter(n => !isHiddenByCollapse(n.id) && !floating.some(f => f === n || isDescendant(f.id, n.id)))
+    .map(n => n.y));
+  floating.forEach((n, i) => {
+    const x = (i - (floating.length - 1) / 2) * 200, y = bottom + 100;
+    shiftDescendants(n.id, x - n.x, y - n.y);
+    n.x = x; n.y = y;
+  });
 
   render();
   // DOM 레이아웃이 완료된 후 fitView 실행 (offsetWidth 정확도 보장)
@@ -1985,6 +2006,7 @@ document.addEventListener('keydown', (e) => {
 document.getElementById('btn-add-child').addEventListener('click', () => App.selectedNodeId && addChildNode(App.selectedNodeId));
 document.getElementById('btn-add-sibling').addEventListener('click', () => App.selectedNodeId && addSiblingNode(App.selectedNodeId));
 document.getElementById('btn-delete-node').addEventListener('click', () => deleteSelectedNodes());
+document.getElementById('btn-add-floating').addEventListener('click', addStandaloneNode);
 document.getElementById('btn-undo').addEventListener('click', undo);
 document.getElementById('btn-redo').addEventListener('click', redo);
 document.getElementById('btn-home').addEventListener('click', goHome);
