@@ -938,10 +938,30 @@ function subtreeWeight(id, memo) {
   return w;
 }
 
+// 자동 정렬 뒤에도 화면에서 제자리에 둘 노드: 선택한 노드, 없으면 화면 가운데에 가장 가까운 노드
+function viewAnchor() {
+  const wrap = document.getElementById('canvas-wrap');
+  const vw = wrap.clientWidth, vh = wrap.clientHeight;
+  const rootId = App.current.rootId;
+  const offCenter = n => Math.hypot(App.pan.x + App.zoom * n.x - vw / 2, App.pan.y + App.zoom * n.y - vh / 2);
+  const onScreen = n => {
+    const x = App.pan.x + App.zoom * n.x, y = App.pan.y + App.zoom * n.y;
+    return x >= 0 && x <= vw && y >= 0 && y <= vh;
+  };
+  // 떠 있는 개별 노드는 정렬 때 아래로 옮겨지므로 기준에서 제외
+  const visible = Object.values(App.current.nodes).filter(n =>
+    (n.id === rootId || isDescendant(rootId, n.id)) && !isHiddenByCollapse(n.id) && onScreen(n));
+  return visible.find(n => n.id === App.selectedNodeId)
+    || visible.sort((a, b) => offCenter(a) - offCenter(b))[0]
+    || getNode(rootId);
+}
+
 function autoArrange(opts) {
   // 드롭 직후 정렬: 화면 배율·중심 노드 위치·좌우 배치를 유지 (실행취소 기록은 moveNode가 남김)
   const afterDrop = !!(opts && opts.afterDrop === true);
   if (!afterDrop) snapshot();
+  const anchor = afterDrop ? null : viewAnchor();
+  const anchorX = anchor && anchor.x, anchorY = anchor && anchor.y;
   const memo = new Map();
   const root = getNode(App.current.rootId);
   const keepX = afterDrop ? root.x : 0, keepY = afterDrop ? root.y : 0;
@@ -1016,9 +1036,10 @@ function autoArrange(opts) {
     n.x = x; n.y = y;
   });
 
+  // 보던 배율 그대로, 기준 노드가 같은 화면 위치에 오도록 이동
+  App.pan.x += (anchorX - anchor.x) * App.zoom;
+  App.pan.y += (anchorY - anchor.y) * App.zoom;
   render();
-  // DOM 레이아웃이 완료된 후 fitView 실행 (offsetWidth 정확도 보장)
-  requestAnimationFrame(() => requestAnimationFrame(fitView));
   persistCurrentProject();
 }
 
