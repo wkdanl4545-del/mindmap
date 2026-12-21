@@ -916,14 +916,21 @@ function shiftDescendants(id, dx, dy) {
 
 // ===================== 자동 정렬 (버튼으로 실행) =====================
 
-const H_GAP = 90, V_GAP = 16, NODE_H = 44;
+const H_GAP = 90, ROW_GAP = 22, DEFAULT_NODE_H = 38;
+
+// 노드 하나가 세로로 차지하는 칸: 실제 높이 + 일정한 간격 (줄바꿈으로 길어져도 간격은 그대로)
+function nodeSlot(id) {
+  const el = document.querySelector(`.mm-node[data-id="${id}"]`);
+  return (el && el.offsetHeight ? el.offsetHeight : DEFAULT_NODE_H) + ROW_GAP;
+}
 
 function subtreeWeight(id, memo) {
   if (memo.has(id)) return memo.get(id);
   const n = getNode(id);
-  let w;
-  if (n.collapsed || n.children.length === 0) w = 1;
-  else w = n.children.reduce((s, c) => s + subtreeWeight(c, memo), 0);
+  let w = nodeSlot(id);
+  if (!n.collapsed && n.children.length > 0) {
+    w = Math.max(w, n.children.reduce((s, c) => s + subtreeWeight(c, memo), 0));
+  }
   memo.set(id, w);
   return w;
 }
@@ -952,9 +959,9 @@ function autoArrange(opts) {
 
   function place(ids, dir) {
     const totalWeight = ids.reduce((s, id) => s + subtreeWeight(id, memo), 0) || 1;
-    let cursor = -totalWeight * (NODE_H + V_GAP) / 2;
+    let cursor = -totalWeight / 2;
     ids.forEach(id => {
-      const w = subtreeWeight(id, memo) * (NODE_H + V_GAP);
+      const w = subtreeWeight(id, memo);
       placeSubtree(id, dir, 1, cursor + w / 2, root.x);
       cursor += w;
     });
@@ -974,9 +981,9 @@ function autoArrange(opts) {
     // 접힌 가지의 숨은 노드도 함께 옮겨야 펼쳤을 때 제자리에 있음
     if (n.children.length === 0) return;
     const totalWeight = n.children.reduce((s, c) => s + subtreeWeight(c, memo), 0) || 1;
-    let cursor = yCenter - totalWeight * (NODE_H + V_GAP) / 2;
+    let cursor = yCenter - totalWeight / 2;
     n.children.forEach(cid => {
-      const w = subtreeWeight(cid, memo) * (NODE_H + V_GAP);
+      const w = subtreeWeight(cid, memo);
       placeSubtree(cid, dir, depth + 1, cursor + w / 2, n.x);
       cursor += w;
     });
@@ -1387,9 +1394,11 @@ function clearLongPress() {
 
 function focusNodeText(id, selectAll) {
   selectNode(id);
+  let startHeight = 0;
   setTimeout(() => {
     const el = document.querySelector(`.mm-node[data-id="${id}"] .mm-text`);
     if (!el) return;
+    startHeight = el.closest('.mm-node').offsetHeight;
     el.contentEditable = 'true';
     el.focus();
     if (selectAll) {
@@ -1433,6 +1442,9 @@ function focusNodeText(id, selectAll) {
       persistCurrentProject();
     }
     render();
+    // 줄바꿈 등으로 노드 높이가 달라졌으면 간격이 일정하도록 다시 정렬 (실행취소 한 번으로 함께 되돌아감)
+    const after = document.querySelector(`.mm-node[data-id="${id}"]`);
+    if (startHeight && after && Math.abs(after.offsetHeight - startHeight) > 2) autoArrange({ afterDrop: true });
   }
 }
 
