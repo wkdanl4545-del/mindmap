@@ -921,7 +921,10 @@ const H_GAP = 90, ROW_GAP = 22, DEFAULT_NODE_H = 38;
 // 노드 하나가 세로로 차지하는 칸: 실제 높이 + 일정한 간격 (줄바꿈으로 길어져도 간격은 그대로)
 function nodeSlot(id) {
   const el = document.querySelector(`.mm-node[data-id="${id}"]`);
-  return (el && el.offsetHeight ? el.offsetHeight : DEFAULT_NODE_H) + ROW_GAP;
+  const n = getNode(id);
+  const textH = Math.max(labelHeight(n.edgeLabel), labelHeight(n.lineTitle), labelHeight(n.lineTitleLeft));
+  // 선 위의 글은 선 윗쪽에 놓이므로 위아래로 그만큼 자리가 필요함
+  return Math.max((el && el.offsetHeight ? el.offsetHeight : DEFAULT_NODE_H) + ROW_GAP, textH ? 2 * (textH + 6) : 0);
 }
 
 function subtreeWeight(id, memo) {
@@ -960,31 +963,33 @@ function autoArrange(opts) {
   function place(ids, dir) {
     const totalWeight = ids.reduce((s, id) => s + subtreeWeight(id, memo), 0) || 1;
     let cursor = -totalWeight / 2;
+    const gap = gapFor(root, ids.map(getNode), dir);
     ids.forEach(id => {
       const w = subtreeWeight(id, memo);
-      placeSubtree(id, dir, 1, cursor + w / 2, root.x);
+      placeSubtree(id, dir, 1, cursor + w / 2, root.x, gap);
       cursor += w;
     });
   }
-  function placeSubtree(id, dir, depth, yCenter, parentX) {
+  function placeSubtree(id, dir, depth, yCenter, parentX, gap) {
     const n = getNode(id);
     const baseX = depth * H_GAP * 2.1;
     if (depth === 1) {
-      n.x = dir * Math.max(baseX, rootHalfW + H_GAP);
+      n.x = dir * Math.max(baseX, rootHalfW + gap);
     } else {
       // 부모 노드의 실제 너비를 고려해 자식이 부모 바깥에 배치되도록 함
       const parentHalf = measuredHalfWidth(n.parentId);
       const parentFarEdge = parentX + dir * parentHalf * 2;
-      n.x = dir * Math.max(baseX, Math.abs(parentFarEdge) + H_GAP);
+      n.x = dir * Math.max(baseX, Math.abs(parentFarEdge) + gap);
     }
     n.y = yCenter;
     // 접힌 가지의 숨은 노드도 함께 옮겨야 펼쳤을 때 제자리에 있음
     if (n.children.length === 0) return;
     const totalWeight = n.children.reduce((s, c) => s + subtreeWeight(c, memo), 0) || 1;
     let cursor = yCenter - totalWeight / 2;
+    const childGap = gapFor(n, n.children.map(getNode), dir);
     n.children.forEach(cid => {
       const w = subtreeWeight(cid, memo);
-      placeSubtree(cid, dir, depth + 1, cursor + w / 2, n.x);
+      placeSubtree(cid, dir, depth + 1, cursor + w / 2, n.x, childGap);
       cursor += w;
     });
   }
@@ -1042,46 +1047,20 @@ function render() {
     if (n.children.length > 0) addCollapseBadge(n);
   });
 
-  const lineStyle = App.current.lineStyle || 'elbow';
-  if (lineStyle === 'bracket' || lineStyle === 'taper' || lineStyle === 'bracket-sharp') {
-    Object.values(App.current.nodes).forEach(parent => {
-      if (parent.collapsed) return;
-      const kids = parent.children.filter(id => !isHiddenByCollapse(id)).map(getNode);
-      if (!kids.length) return;
-      const appendPath = (d, color, width) => {
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('d', d);
-        path.setAttribute('transform', `translate(${OFFSET}, ${OFFSET})`);
-        path.setAttribute('stroke', color || '#999');
-        path.setAttribute('stroke-width', String(width));
-        path.setAttribute('stroke-linecap', 'round');
-        path.setAttribute('fill', 'none');
-        path.setAttribute('opacity', '0.75');
-        linesLayer.appendChild(path);
-      };
-      const { left, right } = splitKidsBySide(parent, kids);
-      if (lineStyle === 'taper') {
-        if (left.length) { const tp = bracketChildTaperPaths(parent, left, -1); tp.trunkPaths.forEach(p => appendPath(p.d, p.color, 6)); tp.stubPaths.forEach(p => appendPath(p.d, p.color, 2.5)); }
-        if (right.length) { const tp = bracketChildTaperPaths(parent, right, 1); tp.trunkPaths.forEach(p => appendPath(p.d, p.color, 6)); tp.stubPaths.forEach(p => appendPath(p.d, p.color, 2.5)); }
-      } else {
-        const radius = lineStyle === 'bracket-sharp' ? 0 : undefined;
-        if (left.length) bracketChildPaths(parent, left, -1, radius).forEach(p => appendPath(p.d, p.color, 2.5));
-        if (right.length) bracketChildPaths(parent, right, 1, radius).forEach(p => appendPath(p.d, p.color, 2.5));
-      }
-    });
-  } else {
-    Object.values(App.current.nodes).forEach(n => {
-      if (!n.parentId) return;
-      const parent = getNode(n.parentId);
-      if (isHiddenByCollapse(n.id)) return; // 조상이 접힌 경우까지 포함
-      const dir = n.x >= parent.x ? 1 : -1;
-      const x1 = parent.id === App.current.rootId
-        ? parent.x + dir * measuredHalfWidth(parent.id)
-        : parent.x + dir * measuredHalfWidth(parent.id) * 2;
-      const x2 = n.x;
-      drawLine(linesLayer, x1 + OFFSET, parent.y + OFFSET, x2 + OFFSET, n.y + OFFSET, n.bg);
-    });
-  }
+  const { paths, labels, segments } = computeConnectors();
+  App.lineSegments = segments;
+  paths.forEach(p => {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', p.d);
+    path.setAttribute('transform', `translate(${OFFSET}, ${OFFSET})`);
+    path.setAttribute('stroke', p.color);
+    path.setAttribute('stroke-width', String(p.width));
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('opacity', '0.75');
+    linesLayer.appendChild(path);
+  });
+  labels.forEach(label => nodesLayer.appendChild(buildLineLabel(label)));
 
   updateZoomTransform();
   updateToolbarForSelection();
@@ -1111,6 +1090,187 @@ function connectorPath(x1, y1, x2, y2) {
   return (App.current.lineStyle === 'curved' ? curvedPath : elbowPath)(x1, y1, x2, y2);
 }
 
+// ===================== 선 위의 글: 선 제목(부모) / 가지 글(자식) =====================
+
+const LABEL_FONT = '600 12px "Malgun Gothic", "Segoe UI", sans-serif';
+const LABEL_LINE_H = 16;
+const TITLE_LEAD = 32; // 선 제목이 접기 버튼을 피해 시작하는 위치
+const measureCtx = document.createElement('canvas').getContext('2d');
+
+function labelWidth(text) {
+  measureCtx.font = LABEL_FONT;
+  return Math.ceil(Math.max(...text.split('\n').map(line => measureCtx.measureText(line).width)));
+}
+function labelHeight(text) { return text ? text.split('\n').length * LABEL_LINE_H : 0; }
+
+// 중심 노드는 좌우 선 제목을 따로 가짐
+function titleKey(parent, dir) {
+  return parent.id === App.current.rootId && dir < 0 ? 'lineTitleLeft' : 'lineTitle';
+}
+
+function labelSpace(parent, kids, dir) {
+  const title = parent[titleKey(parent, dir)];
+  return {
+    arm: title ? labelWidth(title) + TITLE_LEAD + 12 : 0,
+    tail: Math.max(0, ...kids.map(k => k.edgeLabel ? labelWidth(k.edgeLabel) + 24 : 0))
+  };
+}
+
+// 자동 정렬 때 부모와 자식 사이를 글이 들어갈 만큼 벌림
+function gapFor(parent, kids, dir) {
+  const { arm, tail } = labelSpace(parent, kids, dir);
+  return arm || tail ? Math.max(H_GAP, Math.max(34, arm) + tail + 46) : H_GAP;
+}
+
+// 연결선과 글의 위치 (화면과 PNG/PDF가 함께 사용)
+function computeConnectors() {
+  const style = App.current.lineStyle || 'elbow';
+  const bracket = style === 'bracket' || style === 'bracket-sharp' || style === 'taper';
+  const paths = [], labels = [], segments = [];
+  const add = (d, color, width = 2.5) => paths.push({ d, color: color || '#999', width });
+
+  Object.values(App.current.nodes).forEach(parent => {
+    if (parent.collapsed || !parent.children.length || isHiddenByCollapse(parent.id)) return;
+    const kids = parent.children.map(getNode);
+    let groups;
+    if (bracket) {
+      const split = splitKidsBySide(parent, kids);
+      groups = [[split.left, -1], [split.right, 1]];
+    } else {
+      groups = [[kids.filter(k => k.x < parent.x), -1], [kids.filter(k => k.x >= parent.x), 1]];
+    }
+    groups.forEach(([group, dir]) => {
+      if (!group.length) return;
+      const half = measuredHalfWidth(parent.id);
+      const x1 = parent.x + dir * (parent.id === App.current.rootId ? half : half * 2);
+      const key = titleKey(parent, dir);
+      const space = labelSpace(parent, group, dir);
+      const labelled = space.arm > 0 || space.tail > 0;
+      const trunkX = x1 + dir * (labelled ? Math.max(34, space.arm) : 20);
+
+      if (style === 'taper') {
+        const tp = bracketChildTaperPaths(parent, group, dir, trunkX);
+        tp.trunkPaths.forEach(p => add(p.d, p.color, 6));
+        tp.stubPaths.forEach(p => add(p.d, p.color));
+      } else if (bracket) {
+        bracketChildPaths(parent, group, dir, style === 'bracket-sharp' ? 0 : undefined, trunkX).forEach(p => add(p.d, p.color));
+      } else {
+        group.forEach(k => {
+          if (!labelled) add(connectorPath(x1, parent.y, k.x, k.y), k.bg);
+          else if (style === 'curved') {
+            const sx = x1 + dir * space.arm, ex = k.x - dir * space.tail;
+            const curve = curvedPath(sx, parent.y, ex, k.y).replace(/^M [^C]*/, '');
+            add(`M ${x1} ${parent.y} L ${sx} ${parent.y} ${curve} L ${k.x} ${k.y}`, k.bg);
+          } else add(elbowPath(x1, parent.y, k.x, k.y, trunkX), k.bg);
+        });
+      }
+
+      // 우클릭·더블클릭으로 선을 고를 수 있도록 가로·세로 구간을 기록
+      group.forEach(k => {
+        const bend = bracket || labelled ? trunkX : (x1 + k.x) / 2;
+        segments.push({ id: parent.id, key, x1, y1: parent.y, x2: bend, y2: parent.y });
+        segments.push({ id: parent.id, key, x1: bend, y1: parent.y, x2: bend, y2: k.y });
+        segments.push({ id: k.id, key: 'edgeLabel', x1: bend, y1: k.y, x2: k.x, y2: k.y });
+        if (k.edgeLabel) {
+          labels.push({ id: k.id, key: 'edgeLabel', text: k.edgeLabel, x: k.x - dir * (12 + labelWidth(k.edgeLabel) / 2), y: k.y });
+        }
+      });
+      if (parent[key]) {
+        labels.push({ id: parent.id, key, text: parent[key], x: x1 + dir * (TITLE_LEAD + labelWidth(parent[key]) / 2), y: parent.y });
+      }
+    });
+  });
+  return { paths, labels, segments };
+}
+
+function buildLineLabel(label) {
+  const el = document.createElement('div');
+  el.className = 'mm-line-label';
+  el.textContent = label.text;
+  el.title = '더블클릭하면 고칠 수 있습니다';
+  el.dataset.id = label.id;
+  el.dataset.key = label.key;
+  el.style.left = (label.x + OFFSET) + 'px';
+  el.style.top = (label.y - 3 + OFFSET) + 'px';
+  el.addEventListener('pointerdown', e => e.stopPropagation());
+  el.addEventListener('dblclick', e => {
+    e.stopPropagation();
+    if (!el.isContentEditable) editLineText(label.id, label.key);
+  });
+  el.addEventListener('contextmenu', e => {
+    e.preventDefault(); e.stopPropagation();
+    const menu = document.getElementById('context-menu');
+    menu.innerHTML = '';
+    menu.appendChild(cmItem('✏️ 글 고치기', () => editLineText(label.id, label.key)));
+    menu.appendChild(cmItem('🗑 글 지우기', () => removeLineText(label.id, label.key), true));
+    placeContextMenu(e.clientX, e.clientY);
+  });
+  return el;
+}
+
+function lineTextMenuLabel(key) { return key === 'edgeLabel' ? '✍ 연결선에 글 쓰기' : '🏷 선 제목 쓰기'; }
+
+function findLineAt(x, y) {
+  let best = null, bestDist = 12 / App.zoom;
+  (App.lineSegments || []).forEach(s => {
+    const nx = Math.min(Math.max(x, Math.min(s.x1, s.x2)), Math.max(s.x1, s.x2));
+    const ny = Math.min(Math.max(y, Math.min(s.y1, s.y2)), Math.max(s.y1, s.y2));
+    const d = Math.hypot(x - nx, y - ny);
+    if (d < bestDist) { best = s; bestDist = d; }
+  });
+  return best;
+}
+
+function removeLineText(id, key) {
+  snapshot();
+  delete getNode(id)[key];
+  render();
+  autoArrange({ afterDrop: true });
+}
+
+function editLineText(id, key) {
+  const before = getNode(id)[key] || '';
+  const placeholder = key === 'edgeLabel' ? '글' : '제목';
+  snapshot();
+  if (!before) {
+    getNode(id)[key] = placeholder;
+    render();
+    autoArrange({ afterDrop: true }); // 입력할 자리를 먼저 만듦
+  }
+  const revert = () => {
+    App.current = JSON.parse(App.history.pop());
+    render();
+    persistCurrentProject();
+  };
+  setTimeout(() => {
+    const el = document.querySelector(`.mm-line-label[data-id="${id}"][data-key="${key}"]`);
+    if (!el) { revert(); return; }
+    el.contentEditable = 'true';
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges(); sel.addRange(range);
+    el.addEventListener('keydown', ev => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter' && ev.shiftKey) {
+        ev.preventDefault();
+        document.execCommand('insertLineBreak');
+      } else if (ev.key === 'Enter' || ev.key === 'Escape') {
+        ev.preventDefault(); el.blur();
+      }
+    });
+    el.addEventListener('blur', () => {
+      const text = (el.innerText || el.textContent).trim();
+      el.contentEditable = 'false';
+      if (text === before || (!before && (!text || text === placeholder))) { revert(); return; }
+      if (text) getNode(id)[key] = text; else delete getNode(id)[key];
+      render();
+      autoArrange({ afterDrop: true });
+    }, { once: true });
+  }, 0);
+}
+
 function splitKidsBySide(parent, kids) {
   const root = getNode(App.current.rootId);
   return {
@@ -1128,10 +1288,9 @@ function measuredHalfWidth(nodeId) {
 }
 
 
-function bracketChildPaths(parent, kids, dir, radius) {
+function bracketChildPaths(parent, kids, dir, radius, trunkX) {
   const parentHalf = measuredHalfWidth(parent.id);
   const x1 = parent.id === App.current.rootId ? parent.x + dir * parentHalf : parent.x + dir * parentHalf * 2;
-  const trunkX = x1 + dir * 20;
 
   if (kids.length === 1) {
     return [{ d: elbowPath(x1, parent.y, kids[0].x, kids[0].y, trunkX, radius), color: kids[0].bg }];
@@ -1168,10 +1327,9 @@ function elbowSplit(x1, y1, x2, y2, bendX) {
   };
 }
 
-function bracketChildTaperPaths(parent, kids, dir) {
+function bracketChildTaperPaths(parent, kids, dir, trunkX) {
   const parentHalf = measuredHalfWidth(parent.id);
   const x1 = parent.id === App.current.rootId ? parent.x + dir * parentHalf : parent.x + dir * parentHalf * 2;
-  const trunkX = x1 + dir * 20;
 
   if (kids.length === 1) {
     const split = elbowSplit(x1, parent.y, kids[0].x, kids[0].y, trunkX);
@@ -1193,17 +1351,6 @@ function bracketChildTaperPaths(parent, kids, dir) {
     ],
     stubPaths: kids.map(k => ({ d: `M ${trunkX} ${k.y} L ${k.x} ${k.y}`, color: k.bg || '#999' }))
   };
-}
-
-function drawLine(layer, x1, y1, x2, y2, color) {
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', connectorPath(x1, y1, x2, y2));
-  path.setAttribute('stroke', color || '#999');
-  path.setAttribute('stroke-width', '2.5');
-  path.setAttribute('fill', 'none');
-  path.setAttribute('opacity', '0.75');
-  layer.appendChild(path);
-  return path;
 }
 
 function isHiddenByCollapse(id) {
@@ -1661,6 +1808,13 @@ canvasWrap.addEventListener('contextmenu', (e) => {
   openContextMenuForCanvas(p.x, p.y, e.clientX, e.clientY);
 });
 
+canvasWrap.addEventListener('dblclick', (e) => {
+  if (e.target.closest('.mm-node, .mm-line-label, .mm-collapse-badge')) return;
+  const p = screenToCanvas(e.clientX, e.clientY);
+  const line = findLineAt(p.x, p.y);
+  if (line) editLineText(line.id, line.key);
+});
+
 canvasWrap.addEventListener('wheel', (e) => {
   e.preventDefault();
   const delta = e.deltaY > 0 ? -0.08 : 0.08;
@@ -1748,6 +1902,17 @@ function openContextMenuForNode(id, clientX, clientY) {
       snapshot(); n.collapsed = !n.collapsed; render(); persistCurrentProject();
     }));
   }
+  if (n.children.length > 0 && !n.collapsed) {
+    if (id === App.current.rootId) {
+      [[1, '오른쪽'], [-1, '왼쪽']].forEach(([side, name]) => {
+        if (!n.children.some(c => (getNode(c).x < n.x ? -1 : 1) === side)) return;
+        menu.appendChild(cmItem(`🏷 선 제목 쓰기 (${name})`, () => editLineText(id, titleKey(n, side))));
+      });
+    } else {
+      menu.appendChild(cmItem(lineTextMenuLabel('lineTitle'), () => editLineText(id, 'lineTitle')));
+    }
+  }
+  if (n.parentId) menu.appendChild(cmItem(lineTextMenuLabel('edgeLabel'), () => editLineText(id, 'edgeLabel')));
   const sep1 = document.createElement('div'); sep1.className = 'cm-sep'; menu.appendChild(sep1);
 
   const colorRow = document.createElement('div'); colorRow.className = 'cm-row';
@@ -1775,6 +1940,8 @@ function openContextMenuForNode(id, clientX, clientY) {
 function openContextMenuForCanvas(canvasX, canvasY, clientX, clientY) {
   const menu = document.getElementById('context-menu');
   menu.innerHTML = '';
+  const line = findLineAt(canvasX, canvasY);
+  if (line) menu.appendChild(cmItem(lineTextMenuLabel(line.key), () => editLineText(line.id, line.key)));
   menu.appendChild(cmItem('➕ 새 노드 추가', () => createFloatingNode(canvasX, canvasY)));
   menu.appendChild(cmItem('🧹 전체 자동 정렬', () => autoArrange())).title = '단축키: Ctrl+Q';
   placeContextMenu(clientX, clientY);
@@ -2168,45 +2335,26 @@ function buildExportSvg() {
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`;
   svg += `<rect width="100%" height="100%" fill="${theme.bg}"/>`;
 
-  const exportLineStyle = App.current.lineStyle || 'elbow';
-  if (exportLineStyle === 'bracket' || exportLineStyle === 'taper' || exportLineStyle === 'bracket-sharp') {
-    nodes.forEach(parent => {
-      if (parent.collapsed) return;
-      const kids = parent.children.filter(id => !isHiddenByCollapse(id)).map(getNode);
-      if (!kids.length) return;
-      const addPath = (d, color, width) => {
-        svg += `<path d="${d}" transform="translate(${-minX}, ${-minY})" stroke="${color || '#999'}" stroke-width="${width}" stroke-linecap="round" fill="none" opacity="0.75"/>`;
-      };
-      const { left, right } = splitKidsBySide(parent, kids);
-      if (exportLineStyle === 'taper') {
-        if (left.length) { const tp = bracketChildTaperPaths(parent, left, -1); tp.trunkPaths.forEach(p => addPath(p.d, p.color, 6)); tp.stubPaths.forEach(p => addPath(p.d, p.color, 2.5)); }
-        if (right.length) { const tp = bracketChildTaperPaths(parent, right, 1); tp.trunkPaths.forEach(p => addPath(p.d, p.color, 6)); tp.stubPaths.forEach(p => addPath(p.d, p.color, 2.5)); }
-      } else {
-        const radius = exportLineStyle === 'bracket-sharp' ? 0 : undefined;
-        if (left.length) bracketChildPaths(parent, left, -1, radius).forEach(p => addPath(p.d, p.color, 2.5));
-        if (right.length) bracketChildPaths(parent, right, 1, radius).forEach(p => addPath(p.d, p.color, 2.5));
-      }
-    });
-  } else {
-    nodes.forEach(n => {
-      if (!n.parentId) return;
-      const p = getNode(n.parentId);
-      if (isHiddenByCollapse(p.id)) return;
-      const dir = n.x >= p.x ? 1 : -1;
-      const pEdge = p.id === App.current.rootId ? p.x + dir * measuredHalfWidth(p.id) : p.x + dir * measuredHalfWidth(p.id) * 2;
-      const x1 = pEdge - minX, y1 = p.y - minY;
-      const x2 = n.x - minX, y2 = n.y - minY;
-      svg += `<path d="${connectorPath(x1, y1, x2, y2)}" stroke="${n.bg || '#999'}" stroke-width="2.5" fill="none" opacity="0.75"/>`;
-    });
-  }
+  const { paths, labels } = computeConnectors();
+  paths.forEach(p => {
+    svg += `<path d="${p.d}" transform="translate(${-minX}, ${-minY})" stroke="${p.color}" stroke-width="${p.width}" stroke-linecap="round" fill="none" opacity="0.75"/>`;
+  });
+  // SVG는 줄바꿈을 무시하므로 줄마다 tspan으로 나눔
+  const tspans = (text, x, lineH) => text.split('\n')
+    .map((line, i) => `<tspan x="${x}" dy="${i ? lineH : 0}">${escapeHtml(line)}</tspan>`).join('');
+  labels.forEach(l => {
+    const x = l.x - minX, y = l.y - minY - 7 - (l.text.split('\n').length - 1) * LABEL_LINE_H;
+    svg += `<text x="${x}" y="${y}" font-size="12" font-weight="600" fill="#1f2330" stroke="${theme.bg}" stroke-width="3" paint-order="stroke" text-anchor="middle" font-family="Malgun Gothic, Segoe UI, sans-serif">${tspans(l.text, x, LABEL_LINE_H)}</text>`;
+  });
 
   nodes.forEach(n => {
     const side = nodeHorizontalSide(n);
     const anchorX = n.x - minX, y = n.y - minY;
     const textColor = n.fontColor || (isDark(n.bg) ? '#fff' : '#1f2330');
-    const label = escapeHtml((n.icon ? n.icon + ' ' : '') + n.text);
+    const text = (n.icon ? n.icon + ' ' : '') + n.text;
     const liveEl = document.querySelector(`.mm-node[data-id="${n.id}"]`);
-    const approxW = liveEl ? liveEl.offsetWidth : Math.max(50, label.length * (n.fontSize||14) * 0.62 + 24);
+    const approxW = liveEl ? liveEl.offsetWidth : Math.max(50, text.length * (n.fontSize||14) * 0.62 + 24);
+    const boxH = liveEl ? liveEl.offsetHeight : 44;
     const rx = n.shape === 'rect' ? 2 : n.shape === 'pill' || n.shape === 'ellipse' ? 22 : 12;
     const noBox = n.shape === 'none';
     const rectLeft = side === 'left' ? anchorX - approxW : side === 'right' ? anchorX : anchorX - approxW / 2;
@@ -2214,13 +2362,15 @@ function buildExportSvg() {
     if (!noBox) {
       const fill = n.bg || 'none';
       const stroke = n.borderColor || (n.bg ? 'none' : '#c2c5cc');
-      svg += `<rect x="${rectLeft}" y="${y-22}" width="${approxW}" height="44" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="2" />`;
+      svg += `<rect x="${rectLeft}" y="${y - boxH / 2}" width="${approxW}" height="${boxH}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="2" />`;
     }
     const align = resolveTextAlign(n);
     const anchor = align === 'left' ? 'start' : align === 'right' ? 'end' : 'middle';
     const textX = align === 'left' ? rectLeft + 8 : align === 'right' ? rectLeft + approxW - 8 : boxCenterX;
     const textFill = noBox ? (n.bg || textColor) : textColor;
-    svg += `<text x="${textX}" y="${y+5}" font-size="${n.fontSize||14}" font-weight="${n.bold?700:400}" fill="${textFill}" text-anchor="${anchor}" font-family="${(n.fontFamily || DEFAULT_FONT).replace(/'/g, '')}">${label}</text>`;
+    const lineH = (n.fontSize || 14) * 1.3;
+    const firstY = y + 5 - (text.split('\n').length - 1) * lineH / 2;
+    svg += `<text x="${textX}" y="${firstY}" font-size="${n.fontSize||14}" font-weight="${n.bold?700:400}" fill="${textFill}" text-anchor="${anchor}" font-family="${(n.fontFamily || DEFAULT_FONT).replace(/'/g, '')}">${tspans(text, textX, lineH)}</text>`;
   });
 
   svg += '</svg>';
