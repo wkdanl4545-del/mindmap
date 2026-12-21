@@ -1458,8 +1458,9 @@ function isDark(hex) {
 }
 
 function resolveTextAlign(n) {
-  if (n.id === App.current.rootId) return 'center';
   if (n.textAlign === 'left' || n.textAlign === 'right') return n.textAlign;
+  // 가운데를 직접 고른 값은 'middle' ('center'는 예전 기본값이라 자동으로 취급)
+  if (n.textAlign === 'middle' || n.id === App.current.rootId) return 'center';
   // 'auto', 예전 기본값이던 'center', 또는 미설정 -> 가지 방향에 따라 자동 정렬
   const root = getNode(App.current.rootId);
   return n.x < root.x ? 'right' : 'left';
@@ -1927,6 +1928,18 @@ function openContextMenuForNode(id, clientX, clientY) {
   });
   menu.appendChild(colorRow);
 
+  const alignRow = document.createElement('div'); alignRow.className = 'cm-row';
+  const current = ['left', 'middle', 'right'].includes(n.textAlign) ? n.textAlign : 'auto';
+  [['left', '왼쪽'], ['middle', '가운데'], ['right', '오른쪽'], ['auto', '자동']].forEach(([value, name]) => {
+    const btn = document.createElement('button');
+    btn.textContent = name;
+    btn.title = `글씨 ${name} 정렬`;
+    btn.className = 'cm-align' + (value === current ? ' selected' : '');
+    btn.addEventListener('click', () => { closeContextMenu(); snapshot(); n.textAlign = value; render(); persistCurrentProject(); });
+    alignRow.appendChild(btn);
+  });
+  menu.appendChild(alignRow);
+
   menu.appendChild(cmItem('🖼 이미지 삽입', () => { App.selectedNodeId = id; document.getElementById('file-image-input').click(); }));
   menu.appendChild(cmItem('😀 아이콘 삽입', () => { App.selectedNodeId = id; document.getElementById('btn-icon').click(); }));
 
@@ -1974,10 +1987,11 @@ function updateToolbarForSelection() {
   document.getElementById('border-width-select').value = String((n && n.borderWidth) ?? 2);
   document.getElementById('font-family-select').value = (n && n.fontFamily) || DEFAULT_FONT;
   document.getElementById('font-color-custom').value = (n && n.fontColor) || '#1f2330';
-  const align = (n && (n.textAlign === 'left' || n.textAlign === 'right')) ? n.textAlign : 'auto';
+  const align = (n && ['left', 'middle', 'right'].includes(n.textAlign)) ? n.textAlign : 'auto';
   document.getElementById('btn-align-auto').classList.toggle('selected', align === 'auto');
   document.getElementById('btn-align-left').classList.toggle('selected', align === 'left');
   document.getElementById('btn-align-right').classList.toggle('selected', align === 'right');
+  document.getElementById('btn-align-center').classList.toggle('selected', align === 'middle');
 }
 
 function applyToSelected(fn) {
@@ -2025,6 +2039,9 @@ document.getElementById('btn-align-auto').addEventListener('click', () => {
 });
 document.getElementById('btn-align-left').addEventListener('click', () => {
   applyToSelected(n => n.textAlign = 'left');
+});
+document.getElementById('btn-align-center').addEventListener('click', () => {
+  applyToSelected(n => n.textAlign = 'middle');
 });
 document.getElementById('btn-align-right').addEventListener('click', () => {
   applyToSelected(n => n.textAlign = 'right');
