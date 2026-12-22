@@ -200,6 +200,20 @@
   </div>
 </dialog>
 
+<!-- 다른 이름으로 저장 -->
+<dialog id="save-as-dialog">
+  <form id="save-as-form">
+    <strong>다른 이름으로 저장</strong>
+    <label>이름<input id="save-as-name" type="text" required></label>
+    <label>저장 폴더<select id="save-as-folder"></select></label>
+    <button type="button" id="save-as-new-folder" class="btn">📁 새 폴더</button>
+    <div class="save-as-actions">
+      <button type="button" id="save-as-cancel" class="btn">취소</button>
+      <button type="submit" class="btn primary">저장</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 아이콘 선택 팝업 -->
 <div id="icon-popup" class="popup hidden"></div>
 

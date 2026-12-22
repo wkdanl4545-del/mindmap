@@ -177,6 +177,18 @@ input[type=color] { padding: 2px; width: 32px; height: 30px; }
   color: #1f2330; box-shadow: 0 10px 40px rgba(0,0,0,.25);
 }
 #shortcut-dialog::backdrop { background: rgba(0,0,0,.35); }
+#save-as-dialog {
+  padding: 0; border: none; border-radius: 12px; width: min(360px, 92vw);
+  color: #1f2330; box-shadow: 0 10px 40px rgba(0,0,0,.25);
+}
+#save-as-dialog::backdrop { background: rgba(0,0,0,.35); }
+#save-as-form { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; }
+#save-as-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+#save-as-form input, #save-as-form select {
+  padding: 8px; border: 1px solid #d8dae0; border-radius: 8px; font: 14px "Segoe UI", "Malgun Gothic", sans-serif;
+}
+#save-as-new-folder { align-self: flex-start; }
+.save-as-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .shortcut-body { padding: 16px 20px 20px; }
 .shortcut-head { display: flex; justify-content: space-between; align-items: center; font-size: 16px; }
 .shortcut-body h4 { margin: 14px 0 6px; font-size: 13px; color: #4a63e7; }

@@ -404,17 +404,45 @@ function showToast(message, isError) {
   }, isError ? 3000 : 1600);
 }
 
-function saveProjectAs(newName) {
+// 이름과 저장할 폴더를 고르는 창
+function openSaveAsDialog() {
+  if (!App.current) return;
+  const input = document.getElementById('save-as-name');
+  input.value = `${App.current.name} 복사본`;
+  fillSaveFolderSelect(App.folders[App.current.folderId] ? App.current.folderId : '');
+  document.getElementById('save-as-dialog').showModal();
+  input.select();
+}
+
+function fillSaveFolderSelect(selectedId) {
+  const select = document.getElementById('save-as-folder');
+  select.innerHTML = '';
+  select.add(new Option('🏠 홈 (최상위)', ''));
+  buildFolderOptionsList().forEach(item => select.add(new Option('　'.repeat(item.depth + 1) + '📁 ' + item.name, item.id)));
+  select.value = selectedId || '';
+}
+
+function createFolder(name, parentId) {
+  const folder = { id: uid(), name, parentId, updatedAt: Date.now() };
+  App.folders[folder.id] = folder;
+  saveAllFolders(App.folders);
+  pushFolderToCloud(folder);
+  return folder;
+}
+
+function saveProjectAs(newName, folderId) {
   if (!App.current) return;
   const copy = JSON.parse(JSON.stringify(App.current));
   copy.id = uid();
   copy.name = newName;
+  copy.folderId = folderId;
   copy.updatedAt = Date.now();
   App.projects[copy.id] = copy;
   saveAllProjects(App.projects);
   pushProjectToCloud(copy);
   openProject(copy.id);
-  showToast(`"${newName}"으로 저장되었습니다`);
+  const where = App.folders[folderId] ? App.folders[folderId].name : '홈';
+  showToast(`"${where}" 폴더에 "${newName}"(으)로 저장되었습니다`);
 }
 
 function goHome() {
@@ -2180,15 +2208,14 @@ document.getElementById('line-style-select').addEventListener('change', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (!App.current) return;
-  if (document.getElementById('shortcut-dialog').open) return; // 안내창이 열려 있으면 노드를 건드리지 않음
+  if (document.querySelector('dialog[open]')) return; // 대화창이 열려 있으면 노드를 건드리지 않음
   const active = document.activeElement;
   if (active && active.isContentEditable) return;
   if (active && (active.tagName === 'INPUT' || active.tagName === 'SELECT')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     if (e.shiftKey) {
-      const name = prompt('다른 이름으로 저장할 이름을 입력하세요', `${App.current.name} 복사본`);
-      if (name !== null && name.trim()) saveProjectAs(name.trim());
+      openSaveAsDialog();
     } else {
       persistCurrentProject();
       showToast('저장되었습니다');
@@ -2264,10 +2291,7 @@ document.getElementById('btn-new-project').addEventListener('click', () => {
 document.getElementById('btn-new-folder').addEventListener('click', () => {
   const name = prompt('새 폴더 이름을 입력하세요', '새 폴더');
   if (name === null || !name.trim()) return;
-  const folder = { id: uid(), name: name.trim(), parentId: App.currentFolderId, updatedAt: Date.now() };
-  App.folders[folder.id] = folder;
-  saveAllFolders(App.folders);
-  pushFolderToCloud(folder);
+  createFolder(name.trim(), App.currentFolderId);
   renderHome();
 });
 
@@ -2282,9 +2306,39 @@ function downloadFile(filename, content, mime) {
   URL.revokeObjectURL(url);
 }
 
+// PC의 저장 위치를 고르는 창을 띄워 저장. 지원하지 않는 브라우저는 다운로드 폴더에 저장
+async function saveToPc(ext, mime, makeContent) {
+  const filename = `${App.current.name.replace(/[\\/:*?"<>|]/g, '_').trim() || '마인드맵'}.${ext}`;
+  let handle = null;
+  if (window.showSaveFilePicker) {
+    try {
+      // id를 주면 브라우저가 마지막으로 고른 폴더를 기억함
+      handle = await window.showSaveFilePicker({
+        id: 'mindmap-export', suggestedName: filename,
+        types: [{ description: `${ext.toUpperCase()} 파일`, accept: { [mime]: ['.' + ext] } }],
+      });
+    } catch (err) {
+      if (err.name === 'AbortError') return; // 사용자가 취소
+      console.warn('저장 위치 선택 창을 열 수 없어 다운로드로 저장', err);
+    }
+  }
+  try {
+    const content = await makeContent();
+    if (!handle) { downloadFile(filename, content, mime); return; }
+    const writable = await handle.createWritable();
+    await writable.write(content);
+    await writable.close();
+    showToast(`"${handle.name}" 저장 완료`);
+  } catch (err) {
+    console.error('파일 저장 실패', err);
+    showToast('⚠ 파일을 저장하지 못했습니다', true);
+  }
+}
+
 document.getElementById('btn-export-json').addEventListener('click', () => {
   persistCurrentProject();
-  downloadFile(`${App.current.name}.json`, JSON.stringify(App.current, null, 2), 'application/json');
+  const json = JSON.stringify(App.current, null, 2);
+  saveToPc('json', 'application/json', () => json);
 });
 
 document.getElementById('btn-save').addEventListener('click', () => {
@@ -2292,10 +2346,23 @@ document.getElementById('btn-save').addEventListener('click', () => {
   showToast('저장되었습니다');
 });
 
-document.getElementById('btn-save-as').addEventListener('click', () => {
-  const name = prompt('다른 이름으로 저장할 이름을 입력하세요', `${App.current.name} 복사본`);
+document.getElementById('btn-save-as').addEventListener('click', openSaveAsDialog);
+
+const saveAsDialog = document.getElementById('save-as-dialog');
+document.getElementById('save-as-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = document.getElementById('save-as-name').value.trim();
+  if (!name) return;
+  const folderId = document.getElementById('save-as-folder').value || null;
+  saveAsDialog.close();
+  saveProjectAs(name, folderId);
+});
+document.getElementById('save-as-cancel').addEventListener('click', () => saveAsDialog.close());
+document.getElementById('save-as-new-folder').addEventListener('click', () => {
+  const name = prompt('새 폴더 이름을 입력하세요 (선택한 폴더 안에 만들어집니다)', '새 폴더');
   if (name === null || !name.trim()) return;
-  saveProjectAs(name.trim());
+  const parentId = document.getElementById('save-as-folder').value || null;
+  fillSaveFolderSelect(createFolder(name.trim(), parentId).id);
 });
 
 document.getElementById('btn-save-sync').addEventListener('click', () => {
@@ -2415,26 +2482,27 @@ function buildExportSvg() {
   return { svg, w, h };
 }
 
+function renderPngBlob({ svg, w, h }) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = w * 2; canvas.height = h * 2;
+      const ctx = canvas.getContext('2d');
+      ctx.scale(2, 2);
+      ctx.drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG 변환 실패')), 'image/png');
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('그림을 만들 수 없음')); };
+    img.src = url;
+  });
+}
+
 document.getElementById('btn-export-png').addEventListener('click', () => {
-  const { svg, w, h } = buildExportSvg();
-  const img = new Image();
-  const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
-  const url = URL.createObjectURL(svgBlob);
-  img.onload = () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = w * 2; canvas.height = h * 2;
-    const ctx = canvas.getContext('2d');
-    ctx.scale(2, 2);
-    ctx.drawImage(img, 0, 0, w, h);
-    URL.revokeObjectURL(url);
-    canvas.toBlob(blob => {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${App.current.name}.png`;
-      a.click();
-    });
-  };
-  img.src = url;
+  const drawing = buildExportSvg();
+  saveToPc('png', 'image/png', () => renderPngBlob(drawing));
 });
 
 document.getElementById('btn-export-pdf').addEventListener('click', () => {
