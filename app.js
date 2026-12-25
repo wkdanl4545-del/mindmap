@@ -1177,6 +1177,7 @@ function tidy(anchorId) {
 // ===================== 렌더링 =====================
 
 const OFFSET = 2000; // 4000x4000 캔버스의 중앙 기준점
+const MIN_ZOOM = 0.05, MAX_ZOOM = 2.5;
 
 function render() {
   const nodesLayer = document.getElementById('nodes-layer');
@@ -1989,7 +1990,7 @@ canvasWrap.addEventListener('dblclick', (e) => {
 
 canvasWrap.addEventListener('wheel', (e) => {
   e.preventDefault();
-  zoomAt(App.zoom + (e.deltaY > 0 ? -0.08 : 0.08), e.clientX, e.clientY);
+  zoomAt(App.zoom * (e.deltaY > 0 ? 1 / 1.1 : 1.1), e.clientX, e.clientY);
   // 휠 버튼으로 화면을 옮기는 중에 굴려도 화면이 튀지 않도록 기준점 갱신
   if (panState) panState = { startX: e.clientX, startY: e.clientY, origX: App.pan.x, origY: App.pan.y };
 }, { passive: false });
@@ -1998,7 +1999,7 @@ canvasWrap.addEventListener('wheel', (e) => {
 function zoomAt(zoom, clientX, clientY) {
   const rect = canvasWrap.getBoundingClientRect();
   const x = clientX - rect.left, y = clientY - rect.top;
-  const next = Math.min(2.5, Math.max(0.2, zoom));
+  const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
   App.pan.x = x - (x - App.pan.x) * next / App.zoom;
   App.pan.y = y - (y - App.pan.y) * next / App.zoom;
   App.zoom = next;
@@ -2006,7 +2007,7 @@ function zoomAt(zoom, clientX, clientY) {
 }
 
 // +/− 버튼: 선택한 노드가 화면에 보이면 그 노드 쪽으로, 아니면 화면 가운데 기준
-function zoomByButton(step) {
+function zoomByButton(factor) {
   const wrap = canvasWrap.getBoundingClientRect();
   let x = wrap.left + wrap.width / 2, y = wrap.top + wrap.height / 2;
   const el = App.selectedIds.has(App.selectedNodeId)
@@ -2016,7 +2017,7 @@ function zoomByButton(step) {
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     if (cx >= wrap.left && cx <= wrap.right && cy >= wrap.top && cy <= wrap.bottom) { x = cx; y = cy; }
   }
-  zoomAt(App.zoom + step, x, y);
+  zoomAt(App.zoom * factor, x, y);
 }
 
 function updateZoomTransform() {
@@ -2054,8 +2055,8 @@ function fitView() {
   const contentW = maxX - minX || 1;
   const contentH = maxY - minY || 1;
 
-  const newZoom = Math.min((vw - PAD * 2) / contentW, (vh - PAD * 2) / contentH, 2.5);
-  App.zoom = Math.max(0.2, newZoom);
+  const newZoom = Math.min((vw - PAD * 2) / contentW, (vh - PAD * 2) / contentH, MAX_ZOOM);
+  App.zoom = Math.max(MIN_ZOOM, newZoom);
   App.pan = {
     x: vw / 2 - App.zoom * (minX + maxX) / 2,
     y: vh / 2 - App.zoom * (minY + maxY) / 2,
@@ -2431,8 +2432,8 @@ document.addEventListener('click', (e) => {
   }
 });
 
-document.getElementById('btn-zoom-in').addEventListener('click', () => zoomByButton(0.1));
-document.getElementById('btn-zoom-out').addEventListener('click', () => zoomByButton(-0.1));
+document.getElementById('btn-zoom-in').addEventListener('click', () => zoomByButton(1.2));
+document.getElementById('btn-zoom-out').addEventListener('click', () => zoomByButton(1 / 1.2));
 document.getElementById('btn-zoom-reset').addEventListener('click', fitView);
 
 document.getElementById('btn-new-project').addEventListener('click', () => {
