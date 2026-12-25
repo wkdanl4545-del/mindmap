@@ -845,10 +845,11 @@ function navigateByArrow(id, key) {
 function scrollNodeIntoView(id) {
   const n = getNode(id);
   if (!n) return;
-  const vx = App.pan.x + App.zoom * (n.x + 2000);
-  const vy = App.pan.y + App.zoom * (n.y + 2000);
+  const vx = App.pan.x + App.zoom * n.x;
+  const vy = App.pan.y + App.zoom * n.y;
   const margin = 100;
-  const vw = window.innerWidth, vh = window.innerHeight;
+  const wrap = document.getElementById('canvas-wrap');
+  const vw = wrap.clientWidth, vh = wrap.clientHeight;
   if (vx < margin || vx > vw - margin || vy < margin || vy > vh - margin) {
     App.pan.x += vw / 2 - vx;
     App.pan.y += vh / 2 - vy;
@@ -898,11 +899,86 @@ function reparentNode(nodeId, newParentId) {
 
 // ===================== 드래그 앤 드롭: 노드 위에 올리면 그 노드의 자식 =====================
 
-function findDropTarget(dragId, x, y) {
+function findDropTarget(moving, x, y) {
   const el = document.elementsFromPoint(x, y)
     .map(e => e.closest && e.closest('.mm-node'))
-    .find(e => e && e.dataset.id !== dragId);
+    .find(e => e && !moving.has(e.dataset.id));
   return el ? { el, id: el.dataset.id } : null;
+}
+
+// 함께 끌 노드와 원래 위치: 선택한 노드 + 접힌 노드의 하위 가지
+function dragGroupOrigins() {
+  const origins = new Map();
+  const add = (nid) => {
+    const n = getNode(nid);
+    if (!n) return;
+    origins.set(nid, { x: n.x, y: n.y });
+    if (n.collapsed) n.children.forEach(function addAll(c) {
+      origins.set(c, { x: getNode(c).x, y: getNode(c).y });
+      getNode(c).children.forEach(addAll);
+    });
+  };
+  App.selectedIds.forEach(add);
+  return origins;
+}
+
+function finishGroupDrag(dragId, group, e) {
+  const drop = dragId !== App.current.rootId ? findDropTarget(new Set(group.keys()), e.clientX, e.clientY) : null;
+  const dropped = new Map();
+  group.forEach((o, id) => {
+    const n = getNode(id);
+    dropped.set(id, { x: n.x, y: n.y });
+    n.x = o.x; n.y = o.y; // 실행취소가 원래 위치로 돌아가도록
+  });
+  if (!drop) {
+    snapshot();
+    dropped.forEach((p, id) => Object.assign(getNode(id), p));
+    render();
+    persistCurrentProject();
+  } else if (!moveGroup(Array.from(group.keys()), drop.id, screenToCanvas(e.clientX, e.clientY))) {
+    render();
+  }
+}
+
+// 여러 노드를 target의 자식으로 옮김. 함께 선택된 부모-자식 관계는 유지하고,
+// 선택하지 않은 하위 노드는 원래 자리에 남김
+function moveGroup(ids, targetId, pointer) {
+  const rootId = App.current.rootId;
+  const moving = new Set(ids.filter(id => id !== rootId));
+  const tops = Array.from(moving).filter(id => {
+    const parentId = getNode(id).parentId;
+    return !moving.has(parentId) && parentId !== targetId;
+  });
+  if (!tops.length) return false;
+  const movers = new Set();
+  const collect = (id) => { movers.add(id); getNode(id).children.filter(c => moving.has(c)).forEach(collect); };
+  tops.forEach(collect);
+  snapshot();
+  const leftBehind = (id) => getNode(id).children.flatMap(c => movers.has(c) ? leftBehind(c) : [c]);
+  tops.forEach(id => {
+    const node = getNode(id);
+    const left = leftBehind(id);
+    left.forEach(c => { getNode(c).parentId = node.parentId; });
+    if (node.parentId) {
+      const siblings = getNode(node.parentId).children;
+      siblings.splice(siblings.indexOf(id), 1, ...left);
+    }
+  });
+  movers.forEach(id => { const n = getNode(id); n.children = n.children.filter(c => movers.has(c)); });
+  const target = getNode(targetId);
+  tops.sort((a, b) => getNode(a).y - getNode(b).y).forEach((id, i) => {
+    const node = getNode(id);
+    target.children.push(id);
+    node.parentId = targetId;
+    if (targetId === rootId) {
+      node.x = target.x + (pointer.x < target.x ? -1 : 1);
+      node.y = pointer.y + i;
+    }
+  });
+  target.collapsed = false;
+  render();
+  autoArrange({ afterDrop: true });
+  return true;
 }
 
 // 접힌 노드는 가지째, 펼친 노드는 그 노드만 옮김 (하위 노드는 원래 부모에 남음)
@@ -1529,7 +1605,7 @@ function screenToCanvas(clientX, clientY) {
 let dragState = null;     // 노드 본체 드래그 (이동 + 다른 노드에 드롭하면 연결)
 let connectState = null;  // 연결 핸들 드래그 (이동 없이 연결선만 긋기)
 let panState = null;
-let marqueeState = null;  // Ctrl+드래그로 여러 노드를 사각형으로 선택
+let marqueeState = null;  // 빈 곳 드래그로 여러 노드를 사각형 범위 선택
 let longPressTimer = null;
 const activePointers = new Map();
 let pinchState = null;
@@ -1539,14 +1615,18 @@ function attachNodeEvents(el, id, textEl, handleEl) {
   el.addEventListener('pointerdown', (e) => {
     if (e.target === handleEl) return; // 핸들 자체 리스너가 처리
     e.stopPropagation();
+    if (e.button !== 0) return; // 우클릭은 contextmenu에서 처리
     if (e.ctrlKey || e.metaKey) {
       toggleSelectNode(id);
       return;
     }
-    selectNode(id);
+    // 여러 개를 선택한 상태에서 그중 하나를 끌면 선택한 노드가 함께 움직임
+    const grouped = App.selectedIds.size > 1 && App.selectedIds.has(id);
+    if (!grouped) selectNode(id);
     if (e.target === textEl && textEl.isContentEditable) return;
     el.setPointerCapture && el.setPointerCapture(e.pointerId);
     dragState = { id, startX: e.clientX, startY: e.clientY, origX: getNode(id).x, origY: getNode(id).y, moved: false };
+    if (grouped) dragState.group = dragGroupOrigins();
     if (e.pointerType === 'touch') startLongPress(e, () => openContextMenuForNode(id, e.clientX, e.clientY));
   });
   el.addEventListener('pointerup', (e) => {
@@ -1681,11 +1761,15 @@ document.addEventListener('pointermove', (e) => {
     if (!n) return;
     n.x = dragState.origX + dx;
     n.y = dragState.origY + dy;
+    if (dragState.group) dragState.group.forEach((o, gid) => { const m = getNode(gid); m.x = o.x + dx; m.y = o.y + dy; });
     render();
     if (dragState.moved && dragState.id !== App.current.rootId) {
-      const own = document.querySelector(`.mm-node[data-id="${dragState.id}"]`);
-      if (own) own.classList.add('dragging');
-      const drop = findDropTarget(dragState.id, e.clientX, e.clientY);
+      const moving = new Set(dragState.group ? dragState.group.keys() : [dragState.id]);
+      moving.forEach(mid => {
+        const own = document.querySelector(`.mm-node[data-id="${mid}"]`);
+        if (own) own.classList.add('dragging');
+      });
+      const drop = findDropTarget(moving, e.clientX, e.clientY);
       if (drop) drop.el.classList.add('drop-child');
     }
     return;
@@ -1724,6 +1808,8 @@ document.addEventListener('pointermove', (e) => {
     marqueeState.rectEl.style.top = top + 'px';
     marqueeState.rectEl.style.width = w + 'px';
     marqueeState.rectEl.style.height = h + 'px';
+    // CAD 방식: 왼→오른쪽은 완전히 들어온 것만, 오른→왼쪽은 걸친 것까지
+    marqueeState.rectEl.classList.toggle('crossing', e.clientX < marqueeState.startClientX);
     marqueeState.lastClientX = e.clientX;
     marqueeState.lastClientY = e.clientY;
     return;
@@ -1734,8 +1820,7 @@ document.addEventListener('pointermove', (e) => {
       const pts = Array.from(activePointers.values());
       const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       const ratio = dist / pinchState.startDist;
-      App.zoom = Math.min(2.5, Math.max(0.2, pinchState.startZoom * ratio));
-      updateZoomTransform();
+      zoomAt(pinchState.startZoom * ratio, (pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2);
     }
   }
 });
@@ -1746,10 +1831,13 @@ document.addEventListener('pointerup', (e) => {
   if (activePointers.size < 2) pinchState = null;
 
   if (dragState) {
-    const { id, moved, origX, origY } = dragState;
+    const { id, moved, origX, origY, group } = dragState;
     dragState = null;
-    if (moved) {
-      const drop = id !== App.current.rootId ? findDropTarget(id, e.clientX, e.clientY) : null;
+    if (group) {
+      if (moved) finishGroupDrag(id, group, e);
+      else selectNode(id); // 끌지 않고 클릭만 하면 그 노드만 선택
+    } else if (moved) {
+      const drop = id !== App.current.rootId ? findDropTarget(new Set([id]), e.clientX, e.clientY) : null;
       const node = getNode(id);
       const newX = node.x, newY = node.y;
       node.x = origX; node.y = origY; // 실행취소가 원래 위치로 돌아가도록
@@ -1785,17 +1873,22 @@ document.addEventListener('pointerup', (e) => {
   if (marqueeState) {
     const endX = marqueeState.lastClientX ?? marqueeState.startClientX;
     const endY = marqueeState.lastClientY ?? marqueeState.startClientY;
-    const p1 = screenToCanvas(marqueeState.startClientX, marqueeState.startClientY);
-    const p2 = screenToCanvas(endX, endY);
-    const minX = Math.min(p1.x, p2.x), maxX = Math.max(p1.x, p2.x);
-    const minY = Math.min(p1.y, p2.y), maxY = Math.max(p1.y, p2.y);
-    Object.values(App.current.nodes).forEach(n => {
-      if (isHiddenByCollapse(n.id)) return;
-      if (n.x >= minX && n.x <= maxX && n.y >= minY && n.y <= maxY) {
-        App.selectedIds.add(n.id);
-        App.selectedNodeId = n.id;
-      }
-    });
+    const { startClientX: sx, startClientY: sy } = marqueeState;
+    if (Math.abs(endX - sx) > 3 || Math.abs(endY - sy) > 3) { // 제자리 클릭은 선택하지 않음
+      const crossing = endX < sx;
+      const left = Math.min(sx, endX), right = Math.max(sx, endX);
+      const top = Math.min(sy, endY), bottom = Math.max(sy, endY);
+      document.querySelectorAll('#nodes-layer .mm-node').forEach(el => {
+        const r = el.getBoundingClientRect();
+        const hit = crossing
+          ? r.left <= right && r.right >= left && r.top <= bottom && r.bottom >= top
+          : r.left >= left && r.right <= right && r.top >= top && r.bottom <= bottom;
+        if (hit) {
+          App.selectedIds.add(el.dataset.id);
+          App.selectedNodeId = el.dataset.id;
+        }
+      });
+    }
     marqueeState.rectEl.remove();
     marqueeState = null;
     applySelectionClasses();
@@ -1817,8 +1910,17 @@ document.addEventListener('pointercancel', (e) => {
   if (marqueeState) { marqueeState.rectEl.remove(); marqueeState = null; }
 });
 
-// 빈 캔버스: 클릭으로 선택 해제 + 패닝 + 우클릭/롱프레스로 새 노드 메뉴
+// 빈 캔버스: 마우스는 드래그로 범위 선택, 터치는 패닝 + 우클릭/롱프레스로 새 노드 메뉴
 const canvasWrap = document.getElementById('canvas-wrap');
+
+// 휠(가운데 버튼)을 누른 채 끌면 노드 위에서도 화면 이동
+canvasWrap.addEventListener('pointerdown', (e) => {
+  if (e.button !== 1) return;
+  e.preventDefault(); e.stopPropagation();
+  panState = { startX: e.clientX, startY: e.clientY, origX: App.pan.x, origY: App.pan.y };
+  canvasWrap.classList.add('panning');
+}, true);
+canvasWrap.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }); // 자동 스크롤 방지
 
 canvasWrap.addEventListener('pointerdown', (e) => {
   if (e.target.id !== 'canvas-wrap' && e.target.id !== 'nodes-layer' && e.target.id !== 'lines-layer') return;
@@ -1831,7 +1933,9 @@ canvasWrap.addEventListener('pointerdown', (e) => {
     canvasWrap.classList.remove('panning');
     return;
   }
-  if (e.ctrlKey || e.metaKey) {
+  if (e.button !== 0) return;
+  if (e.pointerType !== 'touch') {
+    if (!e.ctrlKey && !e.metaKey) clearSelection(); // Ctrl을 누르면 기존 선택에 추가
     const wrapRect = canvasWrap.getBoundingClientRect();
     marqueeState = { startClientX: e.clientX, startClientY: e.clientY, wrapRect };
     const rectEl = document.createElement('div');
@@ -1843,12 +1947,10 @@ canvasWrap.addEventListener('pointerdown', (e) => {
   clearSelection();
   panState = { startX: e.clientX, startY: e.clientY, origX: App.pan.x, origY: App.pan.y };
   canvasWrap.classList.add('panning');
-  if (e.pointerType === 'touch') {
-    startLongPress(e, () => {
-      const p = screenToCanvas(e.clientX, e.clientY);
-      openContextMenuForCanvas(p.x, p.y, e.clientX, e.clientY);
-    });
-  }
+  startLongPress(e, () => {
+    const p = screenToCanvas(e.clientX, e.clientY);
+    openContextMenuForCanvas(p.x, p.y, e.clientX, e.clientY);
+  });
 });
 
 canvasWrap.addEventListener('contextmenu', (e) => {
@@ -1867,10 +1969,35 @@ canvasWrap.addEventListener('dblclick', (e) => {
 
 canvasWrap.addEventListener('wheel', (e) => {
   e.preventDefault();
-  const delta = e.deltaY > 0 ? -0.08 : 0.08;
-  App.zoom = Math.min(2.5, Math.max(0.2, App.zoom + delta));
-  updateZoomTransform();
+  zoomAt(App.zoom + (e.deltaY > 0 ? -0.08 : 0.08), e.clientX, e.clientY);
+  // 휠 버튼으로 화면을 옮기는 중에 굴려도 화면이 튀지 않도록 기준점 갱신
+  if (panState) panState = { startX: e.clientX, startY: e.clientY, origX: App.pan.x, origY: App.pan.y };
 }, { passive: false });
+
+// 화면의 (clientX, clientY) 지점을 그 자리에 둔 채 확대/축소
+function zoomAt(zoom, clientX, clientY) {
+  const rect = canvasWrap.getBoundingClientRect();
+  const x = clientX - rect.left, y = clientY - rect.top;
+  const next = Math.min(2.5, Math.max(0.2, zoom));
+  App.pan.x = x - (x - App.pan.x) * next / App.zoom;
+  App.pan.y = y - (y - App.pan.y) * next / App.zoom;
+  App.zoom = next;
+  updateZoomTransform();
+}
+
+// +/− 버튼: 선택한 노드가 화면에 보이면 그 노드 쪽으로, 아니면 화면 가운데 기준
+function zoomByButton(step) {
+  const wrap = canvasWrap.getBoundingClientRect();
+  let x = wrap.left + wrap.width / 2, y = wrap.top + wrap.height / 2;
+  const el = App.selectedIds.has(App.selectedNodeId)
+    && document.querySelector(`.mm-node[data-id="${App.selectedNodeId}"]`);
+  if (el) {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (cx >= wrap.left && cx <= wrap.right && cy >= wrap.top && cy <= wrap.bottom) { x = cx; y = cy; }
+  }
+  zoomAt(App.zoom + step, x, y);
+}
 
 function updateZoomTransform() {
   const t = `translate(${App.pan.x}px, ${App.pan.y}px) scale(${App.zoom}) translate(-${OFFSET}px, -${OFFSET}px)`;
@@ -2273,8 +2400,8 @@ document.addEventListener('click', (e) => {
   }
 });
 
-document.getElementById('btn-zoom-in').addEventListener('click', () => { App.zoom = Math.min(2.5, App.zoom + 0.1); updateZoomTransform(); });
-document.getElementById('btn-zoom-out').addEventListener('click', () => { App.zoom = Math.max(0.2, App.zoom - 0.1); updateZoomTransform(); });
+document.getElementById('btn-zoom-in').addEventListener('click', () => zoomByButton(0.1));
+document.getElementById('btn-zoom-out').addEventListener('click', () => zoomByButton(-0.1));
 document.getElementById('btn-zoom-reset').addEventListener('click', fitView);
 
 document.getElementById('btn-new-project').addEventListener('click', () => {

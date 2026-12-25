@@ -123,13 +123,15 @@ input[type=color] { padding: 2px; width: 32px; height: 30px; }
   flex: 1; position: relative; overflow: hidden; background: #f8f9fb;
   overflow: clip; /* hidden은 글자 편집 포커스 때 내부가 스크롤되어 화면이 밀림 */
   background-image: radial-gradient(circle, #e2e4ea 1px, transparent 1px);
-  background-size: 22px 22px; cursor: grab; touch-action: none;
+  background-size: 22px 22px; cursor: default; touch-action: none; user-select: none;
 }
-#canvas-wrap.panning { cursor: grabbing; }
+#canvas-wrap.panning, #canvas-wrap.panning * { cursor: grabbing !important; }
 #marquee-rect {
   position: absolute; border: 1.5px dashed #4a63e7; background: rgba(74, 99, 231, .12);
   pointer-events: none; z-index: 20;
 }
+#marquee-rect.crossing { border-color: #2f9e44; background: rgba(47, 158, 68, .12); }
+#marquee-rect:not(.crossing) { border-style: solid; }
 #lines-layer, #nodes-layer {
   position: absolute; top: 0; left: 0; width: 4000px; height: 4000px;
   transform-origin: 0 0;
