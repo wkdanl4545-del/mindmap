@@ -1439,7 +1439,7 @@ function measuredHalfWidth(nodeId) {
 }
 
 
-function bracketChildPaths(parent, kids, dir, radius, trunkX) {
+function bracketChildPaths(parent, kids, dir, radius = 14, trunkX) {
   const parentHalf = measuredHalfWidth(parent.id);
   const x1 = parent.id === App.current.rootId ? parent.x + dir * parentHalf : parent.x + dir * parentHalf * 2;
 
@@ -1447,16 +1447,39 @@ function bracketChildPaths(parent, kids, dir, radius, trunkX) {
     return [{ d: elbowPath(x1, parent.y, kids[0].x, kids[0].y, trunkX, radius), color: kids[0].bg }];
   }
 
-  const ys = kids.map(k => k.y);
-  const spineTop = Math.min(...ys, parent.y);
-  const spineBot = Math.max(...ys, parent.y);
+  const ys = [...kids.map(k => k.y), parent.y];
+  const top = Math.min(...ys), bottom = Math.max(...ys);
   const armColor = parent.bg || '#999';
 
-  return [
-    { d: `M ${x1} ${parent.y} L ${trunkX} ${parent.y}`, color: armColor },
-    { d: `M ${trunkX} ${spineTop} L ${trunkX} ${spineBot}`, color: armColor },
-    ...kids.map(k => ({ d: `M ${trunkX} ${k.y} L ${k.x} ${k.y}`, color: k.bg || '#999' }))
-  ];
+  // 세로선 끝에 가로선이 하나만 닿으면 그곳이 모서리: 둥글게 꺾음 (선끼리 겹치지 않게 그만큼 세로선을 줄임)
+  const corner = (y, toward) => {
+    const here = kids.filter(k => Math.abs(k.y - y) < 1);
+    const parentHere = Math.abs(parent.y - y) < 1;
+    if (here.length + (parentHere ? 1 : 0) !== 1) return null;
+    const end = parentHere ? x1 : here[0].x;
+    const next = Math.min(...ys.map(v => (v - y) * toward).filter(d => d >= 1)); // 다음 갈림길까지 거리
+    const r = Math.min(radius, next, Math.abs(end - trunkX), (bottom - top) / 2);
+    if (!(r >= 1)) return null;
+    const startX = trunkX + Math.sign(end - trunkX) * r;
+    return {
+      r, kid: here[0],
+      path: {
+        d: `M ${end} ${y} L ${startX} ${y} Q ${trunkX} ${y} ${trunkX} ${y + toward * r}`,
+        color: here[0] ? here[0].bg || '#999' : armColor
+      }
+    };
+  };
+  const corners = [corner(top, 1), corner(bottom, -1)];
+  const rounded = new Set(corners.filter(Boolean).map(c => c.kid));
+  const paths = corners.filter(Boolean).map(c => c.path);
+  // 모서리가 아닌 부모 가지(rounded에 undefined가 없을 때)와 자식 가지는 직선
+  if (!rounded.has(undefined)) paths.push({ d: `M ${x1} ${parent.y} L ${trunkX} ${parent.y}`, color: armColor });
+  paths.push({
+    d: `M ${trunkX} ${top + (corners[0] ? corners[0].r : 0)} L ${trunkX} ${bottom - (corners[1] ? corners[1].r : 0)}`,
+    color: armColor
+  });
+  kids.filter(k => !rounded.has(k)).forEach(k => paths.push({ d: `M ${trunkX} ${k.y} L ${k.x} ${k.y}`, color: k.bg || '#999' }));
+  return paths;
 }
 
 function elbowSplit(x1, y1, x2, y2, bendX) {
