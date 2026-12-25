@@ -640,14 +640,16 @@ function addChildNode(parentId, atX, atY) {
     const dir = nodeSide(parentId);
     const parentReach = parentId === App.current.rootId ? measuredHalfWidth(parentId) : measuredHalfWidth(parentId) * 2;
     x = parent.x + dir * (parentReach + 60);
-    y = parent.y + parent.children.length * 64 - (parent.children.length ? 32 : 0);
+    y = parentId === App.current.rootId
+      ? Math.max(parent.y - 64, ...parent.children.map(c => getNode(c).y)) + 64 // 맨 아래에 추가
+      : parent.y + parent.children.length * 64 - (parent.children.length ? 32 : 0);
   }
   App.current.nodes[id] = makeNode(id, parentId, { text: '새 노드', x, y, bg: color, shape: 'rounded', fontSize: 14 });
   parent.children.push(id);
   parent.collapsed = false;
   App.selectedNodeId = id;
-  render();
-  persistCurrentProject();
+  App.selectedIds = new Set([id]);
+  tidy(parentId);
   focusNodeText(id, true);
   return id;
 }
@@ -673,12 +675,12 @@ function addSiblingNode(nodeId) {
     const dir = nodeSide(node.parentId);
     sibX = parent.x + dir * (measuredHalfWidth(node.parentId) + 60);
   }
-  App.current.nodes[id] = makeNode(id, node.parentId, { text: '새 노드', x: sibX, y: node.y + 64, bg: node.bg, shape: node.shape });
+  App.current.nodes[id] = makeNode(id, node.parentId, { text: '새 노드', x: sibX, y: node.y + (node.parentId === App.current.rootId ? 1 : 64), bg: node.bg, shape: node.shape });
   const idx = parent.children.indexOf(nodeId);
   parent.children.splice(idx + 1, 0, id);
   App.selectedNodeId = id;
-  render();
-  persistCurrentProject();
+  App.selectedIds = new Set([id]);
+  tidy(node.parentId);
   focusNodeText(id, true);
 }
 
@@ -723,8 +725,7 @@ function deleteNode(nodeId) {
   } else {
     App.selectedNodeId = App.current.rootId;
   }
-  render();
-  persistCurrentProject();
+  tidy(App.selectedNodeId);
 }
 
 function deleteSelectedNodes() {
@@ -735,6 +736,7 @@ function deleteSelectedNodes() {
     return;
   }
   snapshot();
+  const firstParent = getNode(targets[0]).parentId;
   targets.forEach(nodeId => {
     const node = getNode(nodeId);
     if (!node) return;
@@ -753,8 +755,7 @@ function deleteSelectedNodes() {
   });
   App.selectedIds = new Set([App.current.rootId]);
   App.selectedNodeId = App.current.rootId;
-  render();
-  persistCurrentProject();
+  tidy(firstParent);
 }
 
 function nodeDepth(id) {
@@ -796,8 +797,7 @@ function pasteNodes() {
   });
   App.selectedNodeId = pasted[0];
   App.selectedIds = new Set(pasted);
-  render();
-  persistCurrentProject();
+  tidy(getNode(pasted[0]).parentId);
   showToast(`${pasted.length}개 노드 붙여넣기 완료`);
 }
 
@@ -806,15 +806,13 @@ function collapseAll() {
   if (!App.current) return;
   snapshot();
   Object.values(App.current.nodes).forEach(n => { if (n.children.length) n.collapsed = true; });
-  render();
-  persistCurrentProject();
+  tidy(App.current.rootId);
 }
 function expandAll() {
   if (!App.current) return;
   snapshot();
   Object.values(App.current.nodes).forEach(n => { n.collapsed = false; });
-  render();
-  persistCurrentProject();
+  tidy(App.current.rootId);
 }
 
 // ---- 방향키 노드 탐색 ----
@@ -892,8 +890,7 @@ function reparentNode(nodeId, newParentId) {
   newParent.children.push(nodeId);
   newParent.collapsed = false;
   node.parentId = newParentId;
-  render();
-  persistCurrentProject();
+  tidy(newParentId);
   return true;
 }
 
@@ -1084,36 +1081,47 @@ function autoArrange(opts) {
   right.sort((a, b) => getNode(a).y - getNode(b).y);
   const rootHalfW = measuredHalfWidth(App.current.rootId);
 
+  // 같은 단계는 같은 세로줄에 맞춤: 앞 단계에서 (폭 + 필요한 간격)이 가장 큰 노드를 기준으로 다음 줄을 정함
+  function columns(ids, dir) {
+    const need = [];
+    let deepest = 1;
+    const walk = (id, depth) => {
+      const n = getNode(id);
+      deepest = Math.max(deepest, depth);
+      if (!n.children.length) return;
+      if (!n.collapsed && !isHiddenByCollapse(id)) {
+        const space = measuredHalfWidth(id) * 2 + gapFor(n, n.children.map(getNode), dir);
+        need[depth] = Math.max(need[depth] || 0, space);
+      }
+      n.children.forEach(c => walk(c, depth + 1));
+    };
+    ids.forEach(id => walk(id, 1));
+    const col = [0, Math.max(H_GAP * 2.1, rootHalfW + gapFor(root, ids.map(getNode), dir))];
+    for (let d = 2; d <= deepest; d++) col[d] = Math.max(d * H_GAP * 2.1, col[d - 1] + (need[d - 1] || H_GAP * 2.1));
+    return col;
+  }
+
   function place(ids, dir) {
+    const col = columns(ids, dir);
     const totalWeight = ids.reduce((s, id) => s + subtreeWeight(id, memo), 0) || 1;
     let cursor = -totalWeight / 2;
-    const gap = gapFor(root, ids.map(getNode), dir);
     ids.forEach(id => {
       const w = subtreeWeight(id, memo);
-      placeSubtree(id, dir, 1, cursor + w / 2, root.x, gap);
+      placeSubtree(id, dir, 1, cursor + w / 2, col);
       cursor += w;
     });
   }
-  function placeSubtree(id, dir, depth, yCenter, parentX, gap) {
+  function placeSubtree(id, dir, depth, yCenter, col) {
     const n = getNode(id);
-    const baseX = depth * H_GAP * 2.1;
-    if (depth === 1) {
-      n.x = dir * Math.max(baseX, rootHalfW + gap);
-    } else {
-      // 부모 노드의 실제 너비를 고려해 자식이 부모 바깥에 배치되도록 함
-      const parentHalf = measuredHalfWidth(n.parentId);
-      const parentFarEdge = parentX + dir * parentHalf * 2;
-      n.x = dir * Math.max(baseX, Math.abs(parentFarEdge) + gap);
-    }
+    n.x = dir * col[depth];
     n.y = yCenter;
     // 접힌 가지의 숨은 노드도 함께 옮겨야 펼쳤을 때 제자리에 있음
     if (n.children.length === 0) return;
     const totalWeight = n.children.reduce((s, c) => s + subtreeWeight(c, memo), 0) || 1;
     let cursor = yCenter - totalWeight / 2;
-    const childGap = gapFor(n, n.children.map(getNode), dir);
     n.children.forEach(cid => {
       const w = subtreeWeight(cid, memo);
-      placeSubtree(cid, dir, depth + 1, cursor + w / 2, n.x, childGap);
+      placeSubtree(cid, dir, depth + 1, cursor + w / 2, col);
       cursor += w;
     });
   }
@@ -1148,6 +1156,23 @@ function autoArrange(opts) {
 }
 
 document.getElementById('btn-auto-arrange').addEventListener('click', autoArrange);
+
+// 구조나 글이 바뀐 뒤 위계를 다시 맞춤. anchorId 노드는 화면에서 제자리에 둠 (실행취소 기록은 바꾼 쪽에서 남김)
+function tidy(anchorId) {
+  render(); // 새 노드의 실제 크기를 잴 수 있도록 먼저 그림
+  const anchor = getNode(anchorId) || getNode(App.current.rootId);
+  const x = anchor.x, y = anchor.y;
+  autoArrange({ afterDrop: true });
+  App.pan.x += (x - anchor.x) * App.zoom;
+  App.pan.y += (y - anchor.y) * App.zoom;
+  updateZoomTransform();
+  // 글 입력을 마치며 다른 노드를 누른 경우, 끌기 시작 위치를 새 위치로 갱신
+  if (dragState && getNode(dragState.id)) {
+    dragState.origX = getNode(dragState.id).x;
+    dragState.origY = getNode(dragState.id).y;
+    if (dragState.group) dragState.group = dragGroupOrigins();
+  }
+}
 
 // ===================== 렌더링 =====================
 
@@ -1559,8 +1584,7 @@ function addCollapseBadge(n) {
     e.stopPropagation();
     snapshot();
     n.collapsed = !n.collapsed;
-    render();
-    persistCurrentProject();
+    tidy(n.id);
   });
   document.getElementById('nodes-layer').appendChild(badge);
 }
@@ -1671,11 +1695,9 @@ function clearLongPress() {
 
 function focusNodeText(id, selectAll) {
   selectNode(id);
-  let startHeight = 0;
   setTimeout(() => {
     const el = document.querySelector(`.mm-node[data-id="${id}"] .mm-text`);
     if (!el) return;
-    startHeight = el.closest('.mm-node').offsetHeight;
     el.contentEditable = 'true';
     el.focus();
     if (selectAll) {
@@ -1718,10 +1740,8 @@ function focusNodeText(id, selectAll) {
       getNode(id).text = newText;
       persistCurrentProject();
     }
-    render();
-    // 줄바꿈 등으로 노드 높이가 달라졌으면 간격이 일정하도록 다시 정렬 (실행취소 한 번으로 함께 되돌아감)
-    const after = document.querySelector(`.mm-node[data-id="${id}"]`);
-    if (startHeight && after && Math.abs(after.offsetHeight - startHeight) > 2) autoArrange({ afterDrop: true });
+    // 글 길이·줄 수가 바뀌면 위계와 간격을 다시 맞춤. 다른 노드를 눌러 끝냈으면 그 노드를 제자리에 둠
+    tidy(getNode(App.selectedNodeId) ? App.selectedNodeId : id);
   }
 }
 
@@ -2076,7 +2096,7 @@ function openContextMenuForNode(id, clientX, clientY) {
   menu.appendChild(cmItem('✏️ 이름 바꾸기', () => focusNodeText(id, true))).title = '단축키: F2';
   if (n.children.length > 0) {
     menu.appendChild(cmItem(n.collapsed ? '➕ 펼치기' : '➖ 접기', () => {
-      snapshot(); n.collapsed = !n.collapsed; render(); persistCurrentProject();
+      snapshot(); n.collapsed = !n.collapsed; tidy(n.id);
     }));
   }
   if (n.children.length > 0 && !n.collapsed) {
@@ -2175,9 +2195,15 @@ function applyToSelected(fn) {
   const valid = ids.filter(id => getNode(id));
   if (!valid.length) return;
   snapshot();
+  const sizes = () => valid.map(id => {
+    const el = document.querySelector(`.mm-node[data-id="${id}"]`);
+    return el ? `${el.offsetWidth}x${el.offsetHeight}` : '';
+  }).join();
+  const before = sizes();
   valid.forEach(id => fn(getNode(id)));
   render();
-  persistCurrentProject();
+  if (sizes() !== before) tidy(valid[0]); // 색만 바꾼 경우는 배치를 건드리지 않음
+  else persistCurrentProject();
 }
 
 document.getElementById('color-custom').addEventListener('input', (e) => {
@@ -2274,7 +2300,12 @@ document.getElementById('file-image-input').addEventListener('change', (e) => {
   const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = () => applyToSelected(n => n.image = reader.result);
+  reader.onload = () => {
+    applyToSelected(n => n.image = reader.result);
+    // 그림은 늦게 그려지므로 크기가 잡힌 뒤 다시 정리
+    const images = Array.from(document.querySelectorAll('.mm-node img.mm-thumb'), img => img.decode().catch(() => {}));
+    Promise.all(images).then(() => { if (App.current) tidy(App.selectedNodeId || App.current.rootId); });
+  };
   reader.readAsDataURL(file);
   e.target.value = '';
 });
