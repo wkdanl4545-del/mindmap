@@ -3,6 +3,8 @@
 const STORAGE_KEY = 'mindmap_projects_v1';
 const FOLDER_STORAGE_KEY = 'mindmap_folders_v1';
 const AUTH_KEY = 'mindmap_auth_v1';
+const LINE_STYLE_KEY = 'mindmap_line_style_v1'; // 마지막으로 고른 선 형태
+const preferredLineStyle = () => localStorage.getItem(LINE_STYLE_KEY) || 'elbow';
 const AUTH_ID = 'wkftodrls';
 const AUTH_PW = 'gudrb!!';
 
@@ -73,7 +75,7 @@ function createNewProject(name) {
     id: uid(),
     name: name || '새 마인드맵',
     theme: 'sunset',
-    lineStyle: 'elbow',
+    lineStyle: preferredLineStyle(),
     folderId: null,
     rootId,
     updatedAt: Date.now(),
@@ -378,12 +380,23 @@ function openProject(id) {
   document.getElementById('home-view').classList.add('hidden');
   document.getElementById('editor-view').classList.remove('hidden');
   document.getElementById('project-name').value = App.current.name;
-  document.getElementById('line-style-select').value = App.current.lineStyle || 'elbow';
+  // 따로 선 형태를 고른 적 없는 마인드맵은 마지막으로 고른 형태로 보여줌
+  if (!App.current.lineStyleChosen && (App.current.lineStyle || 'elbow') === 'elbow') {
+    App.current.lineStyle = preferredLineStyle();
+  }
+  App.savedContent = contentOf(App.current);
   render();
 }
 
-function persistCurrentProject() {
+const contentOf = (project) => JSON.stringify({ ...project, updatedAt: 0 });
+
+// force: 사용자가 직접 저장을 누른 경우
+function persistCurrentProject(force) {
   if (!App.current) return Promise.resolve();
+  // 바뀐 것이 없으면 저장하지 않음: 열어 두기만 한 화면이 다른 탭·PC의 최신 내용을 덮어쓰지 않도록
+  const content = contentOf(App.current);
+  if (force !== true && content === App.savedContent) return Promise.resolve();
+  App.savedContent = content;
   App.current.updatedAt = Date.now();
   App.projects[App.current.id] = JSON.parse(JSON.stringify(App.current));
   saveAllProjects(App.projects);
@@ -567,8 +580,8 @@ function pullProjectFromCloud(projectId) {
       App.selectedNodeId = App.current.rootId;
       App.selectedIds = new Set();
       App.history = []; App.future = [];
+      App.savedContent = contentOf(App.current);
       document.getElementById('project-name').value = App.current.name;
-      document.getElementById('line-style-select').value = App.current.lineStyle || 'elbow';
       render();
     }
     showToast('☁ 클라우드에서 불러왔습니다');
@@ -1188,6 +1201,7 @@ function render() {
   });
   labels.forEach(label => nodesLayer.appendChild(buildLineLabel(label)));
 
+  document.getElementById('line-style-select').value = App.current.lineStyle || 'elbow';
   updateZoomTransform();
   updateToolbarForSelection();
 }
@@ -2351,6 +2365,8 @@ document.getElementById('project-name').addEventListener('blur', persistCurrentP
 document.getElementById('line-style-select').addEventListener('change', (e) => {
   snapshot();
   App.current.lineStyle = e.target.value;
+  App.current.lineStyleChosen = true;
+  localStorage.setItem(LINE_STYLE_KEY, e.target.value);
   render();
   persistCurrentProject();
 });
@@ -2368,7 +2384,7 @@ document.addEventListener('keydown', (e) => {
     if (e.shiftKey) {
       openSaveAsDialog();
     } else {
-      persistCurrentProject();
+      persistCurrentProject(true);
       showToast('저장되었습니다');
     }
     return;
@@ -2493,7 +2509,7 @@ document.getElementById('btn-export-json').addEventListener('click', () => {
 });
 
 document.getElementById('btn-save').addEventListener('click', () => {
-  persistCurrentProject();
+  persistCurrentProject(true);
   showToast('저장되었습니다');
 });
 
@@ -2520,7 +2536,7 @@ document.getElementById('btn-save-sync').addEventListener('click', () => {
   if (!App.current) return;
   const btn = document.getElementById('btn-save-sync');
   btn.disabled = true;
-  persistCurrentProject().then(() => {
+  persistCurrentProject(true).then(() => {
     showToast('☁ 저장 및 동기화 완료');
   }).catch(() => {
     showToast('⚠ 로컬에는 저장됐지만 클라우드 동기화는 실패했습니다 (오프라인일 수 있음)', true);
