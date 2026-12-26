@@ -371,7 +371,8 @@ function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
-function openProject(id) {
+// keepView: 보던 화면을 그대로 둘 때 (다른 이름으로 저장)
+function openProject(id, keepView) {
   App.current = JSON.parse(JSON.stringify(App.projects[id]));
   App.selectedNodeId = App.current.rootId;
   App.history = []; App.future = [];
@@ -385,7 +386,36 @@ function openProject(id) {
     App.current.lineStyle = preferredLineStyle();
   }
   App.savedContent = contentOf(App.current);
+  if (keepView) {
+    App.pan = { ...keepView.pan }; App.zoom = keepView.zoom;
+    render();
+    return;
+  }
+  showWholeMap();
+}
+
+// 전체 마인드맵이 보이게 함. 작은 맵은 100%보다 크게 확대하지 않음
+function showWholeMap() {
+  const opened = App.current;
+  // 이미지는 크기를 읽은 뒤에야 노드 크기가 정해지므로, 다 읽으면 한 번 더 맞춤
+  const loading = Object.values(opened.nodes)
+    .filter(n => n.image && !imageSizes.get(n.image))
+    .map(n => new Promise(done => {
+      const probe = new Image();
+      probe.onload = () => {
+        imageSizes.set(n.image, { w: probe.naturalWidth || IMG_DEFAULT, h: probe.naturalHeight || IMG_DEFAULT });
+        done();
+      };
+      probe.onerror = done;
+      probe.src = n.image;
+    }));
   render();
+  fitView(1);
+  if (loading.length) Promise.all(loading).then(() => {
+    if (App.current !== opened) return;
+    render();
+    fitView(1);
+  });
 }
 
 const contentOf = (project) => JSON.stringify({ ...project, updatedAt: 0 });
@@ -453,7 +483,7 @@ function saveProjectAs(newName, folderId) {
   App.projects[copy.id] = copy;
   saveAllProjects(App.projects);
   pushProjectToCloud(copy);
-  openProject(copy.id);
+  openProject(copy.id, { pan: App.pan, zoom: App.zoom });
   const where = App.folders[folderId] ? App.folders[folderId].name : '홈';
   showToast(`"${where}" 폴더에 "${newName}"(으)로 저장되었습니다`);
 }
@@ -2501,7 +2531,7 @@ function updateZoomTransform() {
   document.getElementById('zoom-level').textContent = Math.round(App.zoom * 100) + '%';
 }
 
-function fitView() {
+function fitView(maxZoom) {
   if (!App.current) return;
   // 접힌 서브트리의 숨겨진 노드는 제외 (이전 위치로 bounding box가 틀어지는 문제 방지)
   const nodes = Object.values(App.current.nodes).filter(n => !isHiddenByCollapse(n.id));
@@ -2529,7 +2559,7 @@ function fitView() {
   const contentW = maxX - minX || 1;
   const contentH = maxY - minY || 1;
 
-  const newZoom = Math.min((vw - PAD * 2) / contentW, (vh - PAD * 2) / contentH, MAX_ZOOM);
+  const newZoom = Math.min((vw - PAD * 2) / contentW, (vh - PAD * 2) / contentH, typeof maxZoom === 'number' ? maxZoom : MAX_ZOOM);
   App.zoom = Math.max(MIN_ZOOM, newZoom);
   App.pan = {
     x: vw / 2 - App.zoom * (minX + maxX) / 2,
