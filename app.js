@@ -69,6 +69,9 @@ function saveAllFolders(map) {
   localStorage.setItem(FOLDER_STORAGE_KEY, JSON.stringify(map));
 }
 
+// 이름 속 숫자는 크기대로 정렬 (1, 2, 3 … 10, 11)
+const compareNames = (a, b) => a.localeCompare(b, 'ko', { numeric: true });
+
 function createNewProject(name) {
   const rootId = uid();
   return {
@@ -161,7 +164,7 @@ function renderHome() {
   const list = document.getElementById('project-list');
   const folderIds = Object.keys(App.folders)
     .filter(id => (App.folders[id].parentId || null) === App.currentFolderId)
-    .sort((a, b) => App.folders[a].name.localeCompare(App.folders[b].name));
+    .sort((a, b) => compareNames(App.folders[a].name, App.folders[b].name));
   const projectIds = Object.keys(App.projects)
     .filter(id => (App.projects[id].folderId || null) === App.currentFolderId)
     .sort((a, b) => (App.projects[b].updatedAt || 0) - (App.projects[a].updatedAt || 0));
@@ -345,7 +348,7 @@ function buildFolderOptionsList(excludeIds) {
   function walk(parentId, depth) {
     Object.values(App.folders)
       .filter(f => (f.parentId || null) === parentId)
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .sort((a, b) => compareNames(a.name, b.name))
       .forEach(f => {
         if (excludeIds && excludeIds.includes(f.id)) return;
         items.push({ id: f.id, name: f.name, depth });
