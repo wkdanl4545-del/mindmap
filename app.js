@@ -722,20 +722,8 @@ function deleteNode(nodeId) {
   if (nodeId === App.current.rootId) { alert('중심 주제는 삭제할 수 없습니다.'); return; }
   const node = getNode(nodeId);
   snapshot();
-  const stack = [nodeId];
-  while (stack.length) {
-    const cur = stack.pop();
-    const n = getNode(cur);
-    n.children.forEach(c => stack.push(c));
-    delete App.current.nodes[cur];
-  }
-  if (node.parentId) {
-    const parent = getNode(node.parentId);
-    parent.children = parent.children.filter(c => c !== nodeId);
-    App.selectedNodeId = node.parentId;
-  } else {
-    App.selectedNodeId = App.current.rootId;
-  }
+  removeBranches([nodeId]);
+  App.selectedNodeId = node.parentId || App.current.rootId;
   render();
   persistCurrentProject();
 }
@@ -748,22 +736,7 @@ function deleteSelectedNodes() {
     return;
   }
   snapshot();
-  targets.forEach(nodeId => {
-    const node = getNode(nodeId);
-    if (!node) return;
-    const stack = [nodeId];
-    while (stack.length) {
-      const cur = stack.pop();
-      const n = getNode(cur);
-      if (!n) continue;
-      n.children.forEach(c => stack.push(c));
-      delete App.current.nodes[cur];
-    }
-    if (node.parentId && getNode(node.parentId)) {
-      const parent = getNode(node.parentId);
-      parent.children = parent.children.filter(c => c !== nodeId);
-    }
-  });
+  removeBranches(targets);
   App.selectedIds = new Set([App.current.rootId]);
   App.selectedNodeId = App.current.rootId;
   render();
@@ -803,6 +776,7 @@ function pasteNodes() {
       children: src.children.map(c => idMap[c] || c).filter(c => idMap[c]),
       x: src.x + offset, y: src.y + offset
     });
+    if (src.extraParents) newNode.extraParents = src.extraParents.map(p => idMap[p]).filter(Boolean);
     App.current.nodes[newId] = newNode;
     if (parent && !parent.children.includes(newId)) parent.children.push(newId);
     pasted.push(newId);
@@ -908,6 +882,164 @@ function reparentNode(nodeId, newParentId) {
   render();
   persistCurrentProject();
   return true;
+}
+
+// ===================== 여러 노드에 연결된 공통 자식 =====================
+// parentId/children 은 기본 가지, extraParents 는 추가로 연결선을 긋는 부모들
+
+// from 에서 가지나 추가 연결을 따라 to 에 닿는지 (순환 연결 방지)
+function reaches(from, to) {
+  const all = Object.values(App.current.nodes);
+  const seen = new Set([from]), stack = [from];
+  while (stack.length) {
+    const cur = stack.pop();
+    const next = getNode(cur).children.concat(all.filter(n => n.extraParents?.includes(cur)).map(n => n.id));
+    for (const id of next) {
+      if (id === to) return true;
+      if (getNode(id) && !seen.has(id)) { seen.add(id); stack.push(id); }
+    }
+  }
+  return false;
+}
+
+// 옮기거나 지운 뒤 의미가 없어진 연결을 정리
+function cleanLinks() {
+  Object.values(App.current.nodes).forEach(n => {
+    if (!n.extraParents) return;
+    const keep = [...new Set(n.extraParents)].filter(p => p !== n.id && p !== n.parentId && getNode(p) && !reaches(n.id, p));
+    if (keep.length && n.parentId) n.extraParents = keep;
+    else delete n.extraParents;
+  });
+}
+
+function removeBranches(ids) {
+  const nodes = App.current.nodes;
+  const doomed = new Set();
+  const mark = id => { if (nodes[id]) { doomed.add(id); nodes[id].children.forEach(mark); } };
+  ids.forEach(mark);
+  const spare = id => { doomed.delete(id); nodes[id].children.filter(c => !ids.includes(c)).forEach(spare); };
+  // 지우지 않는 노드에도 연결된 자식은 남겨서 그 노드의 가지로 옮김
+  let moved = true;
+  while (moved) {
+    moved = false;
+    for (const id of Array.from(doomed)) {
+      const n = nodes[id];
+      if (ids.includes(id) || !doomed.has(id)) continue;
+      const heir = (n.extraParents || []).find(p => nodes[p] && !doomed.has(p));
+      if (!heir) continue;
+      nodes[n.parentId].children = nodes[n.parentId].children.filter(c => c !== id);
+      nodes[heir].children.push(id);
+      n.parentId = heir;
+      spare(id);
+      moved = true;
+    }
+  }
+  doomed.forEach(id => delete nodes[id]);
+  Object.values(nodes).forEach(n => { n.children = n.children.filter(c => nodes[c]); });
+}
+
+function parentEdge(p, dir) {
+  const half = measuredHalfWidth(p.id);
+  return p.x + dir * (p.id === App.current.rootId ? half : half * 2);
+}
+
+// 연결선이 둘 이상 모이는 노드의 부모 끝점과 합쳐지는 세로선 위치 (아니면 null)
+function sharedGeometry(n) {
+  const extras = (n.extraParents || []).filter(p => getNode(p) && !isHiddenByCollapse(p));
+  if (!extras.length || !n.parentId) return null;
+  const parents = [n.parentId, ...extras].map(getNode);
+  const dir = n.x < getNode(App.current.rootId).x ? -1 : 1;
+  const ends = parents.map(p => ({ x: parentEdge(p, dir), y: p.y, bg: n.bg }));
+  const outer = dir * Math.max(...ends.map(e => dir * e.x));
+  // 접기 버튼에 가려지지 않을 만큼 떨어뜨림
+  const trunkX = outer + dir * Math.min(42, Math.max(10, Math.abs(n.x - outer) / 2));
+  return { parents, dir, ends, outer, trunkX };
+}
+
+function nodeRect(n) {
+  const el = document.querySelector(`.mm-node[data-id="${n.id}"]`);
+  const w = measuredHalfWidth(n.id) * 2, h = el ? el.offsetHeight : DEFAULT_NODE_H;
+  const side = nodeHorizontalSide(n);
+  const left = side === 'left' ? n.x - w : side === 'center' ? n.x - w / 2 : n.x;
+  return { left, right: left + w, top: n.y - h / 2, bottom: n.y + h / 2 };
+}
+
+// 공통 자식을 부모들 바깥쪽, 세로로는 가운데에 둠 (다른 노드와 겹치면 높이는 그대로)
+function alignShared(onlyId) {
+  Object.values(App.current.nodes)
+    .filter(n => (!onlyId || n.id === onlyId) && !isHiddenByCollapse(n.id) && n.extraParents)
+    .sort((a, b) => nodeDepth(a.id) - nodeDepth(b.id))
+    .forEach(n => {
+      const g = sharedGeometry(n);
+      if (!g) return;
+      const need = g.outer + g.dir * gapFor(getNode(n.parentId), [n], g.dir);
+      const dx = g.dir * (need - n.x) > 0 ? need - n.x : 0;
+      if (dx) { n.x += dx; shiftDescendants(n.id, dx, 0); }
+      const ys = g.parents.map(p => p.y);
+      const dy = (Math.min(...ys) + Math.max(...ys)) / 2 - n.y;
+      if (Math.abs(dy) < 1) return;
+      const branch = Object.values(App.current.nodes)
+        .filter(m => !isHiddenByCollapse(m.id) && (m.id === n.id || isDescendant(n.id, m.id)));
+      const others = Object.values(App.current.nodes)
+        .filter(m => !isHiddenByCollapse(m.id) && !branch.includes(m)).map(nodeRect);
+      const blocked = branch.map(nodeRect).some(r => others.some(o =>
+        r.left < o.right && r.right > o.left && r.top + dy < o.bottom + 6 && r.bottom + dy > o.top - 6));
+      if (!blocked) { n.y += dy; shiftDescendants(n.id, 0, dy); }
+    });
+}
+
+// 연결 핸들로 두 노드를 이었을 때
+function connectNodes(fromId, toId) {
+  const rootId = App.current.rootId;
+  let parent = getNode(fromId), child = getNode(toId);
+  const attached = n => n.id === rootId || !!n.parentId;
+  // 연결이 없던 개별 노드는 끌기 시작한 노드의 자식이 됨
+  if (!attached(parent) || !attached(child)) { reparentNode(toId, fromId); return; }
+  // 중심에서 더 먼 쪽이 자식 (어느 쪽에서 끌어도 같음). 같은 단계면 놓은 쪽이 자식
+  if (nodeDepth(parent.id) > nodeDepth(child.id)) [parent, child] = [child, parent];
+  if (child.parentId === parent.id || child.extraParents?.includes(parent.id)) { showToast('이미 연결되어 있습니다'); return; }
+  if (reaches(child.id, parent.id)) { showToast('하위 노드를 상위에 연결할 수는 없습니다'); return; }
+  if (parent.id !== rootId && nodeHorizontalSide(parent) !== nodeHorizontalSide(child)) {
+    showToast('같은 쪽 가지의 노드끼리만 연결할 수 있습니다'); return;
+  }
+  snapshot();
+  (child.extraParents = child.extraParents || []).push(parent.id);
+  render();
+  alignShared(child.id);
+  render();
+  persistCurrentProject();
+}
+
+// 선택한 여러 노드에 함께 연결된 새 자식 만들기
+function addSharedChild(ids, clickedId) {
+  const rootId = App.current.rootId;
+  const parents = ids.map(getNode).filter(n => n && (n.id === rootId || n.parentId));
+  if (parents.length < 2) { showToast('가지에 연결된 노드를 2개 이상 선택하세요'); return; }
+  const sides = new Set(parents.filter(p => p.id !== rootId).map(nodeHorizontalSide));
+  if (sides.size > 1) { showToast('같은 쪽 가지의 노드끼리만 연결할 수 있습니다'); return; }
+  const first = parents.find(p => p.id === clickedId) || parents[0];
+  const childId = addChildNode(first.id);
+  const child = getNode(childId);
+  child.extraParents = parents.filter(p => p !== first).map(p => p.id);
+  App.selectedIds = new Set([childId]);
+  render();
+  alignShared(childId);
+  render();
+  persistCurrentProject();
+}
+
+function unlinkParent(childId, parentId) {
+  const child = getNode(childId);
+  snapshot();
+  if (child.parentId === parentId) {
+    const next = child.extraParents[0];
+    getNode(parentId).children = getNode(parentId).children.filter(c => c !== childId);
+    getNode(next).children.push(childId);
+    getNode(next).collapsed = false;
+    child.parentId = next;
+  } else child.extraParents = child.extraParents.filter(p => p !== parentId);
+  render();
+  autoArrange({ afterDrop: true });
 }
 
 // ===================== 드래그 앤 드롭: 노드 위에 올리면 그 노드의 자식 =====================
@@ -1132,6 +1264,7 @@ function autoArrange(opts) {
   }
   place(right, 1);
   place(left, -1);
+  alignShared();
 
   if (afterDrop) {
     const shift = id => { const n = getNode(id); n.x += keepX; n.y += keepY; n.children.forEach(shift); };
@@ -1168,6 +1301,7 @@ const OFFSET = 2000; // 4000x4000 캔버스의 중앙 기준점
 const MIN_ZOOM = 0.05, MAX_ZOOM = 2.5;
 
 function render() {
+  cleanLinks();
   const nodesLayer = document.getElementById('nodes-layer');
   const linesLayer = document.getElementById('lines-layer');
   nodesLayer.innerHTML = '';
@@ -1188,6 +1322,10 @@ function render() {
 
   const { paths, labels, segments } = computeConnectors();
   App.lineSegments = segments;
+  // 투명도는 묶음에 줘야 선이 겹친 곳이 진해지지 않음
+  const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  group.setAttribute('opacity', '0.75');
+  linesLayer.appendChild(group);
   paths.forEach(p => {
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', p.d);
@@ -1196,8 +1334,7 @@ function render() {
     path.setAttribute('stroke-width', String(p.width));
     path.setAttribute('stroke-linecap', 'round');
     path.setAttribute('fill', 'none');
-    path.setAttribute('opacity', '0.75');
-    linesLayer.appendChild(path);
+    group.appendChild(path);
   });
   labels.forEach(label => nodesLayer.appendChild(buildLineLabel(label)));
 
@@ -1269,6 +1406,13 @@ function computeConnectors() {
   const paths = [], labels = [], segments = [];
   const add = (d, color, width = 2.5) => paths.push({ d, color: color || '#999', width });
 
+  // 여러 부모와 연결된 노드의 선은 마지막에 한데 모아 그림
+  const shared = new Map();
+  Object.values(App.current.nodes).forEach(n => {
+    const g = n.extraParents && !isHiddenByCollapse(n.id) && sharedGeometry(n);
+    if (g) shared.set(n.id, g);
+  });
+
   Object.values(App.current.nodes).forEach(parent => {
     if (parent.collapsed || !parent.children.length || isHiddenByCollapse(parent.id)) return;
     const kids = parent.children.map(getNode);
@@ -1288,14 +1432,17 @@ function computeConnectors() {
       const labelled = space.arm > 0 || space.tail > 0;
       const trunkX = x1 + dir * (labelled ? Math.max(34, space.arm) : 20);
 
-      if (style === 'taper') {
-        const tp = bracketChildTaperPaths(parent, group, dir, trunkX);
+      const own = group.filter(k => !shared.has(k.id));
+      if (!own.length) {
+        // 모두 공통 자식이면 아래에서 그림
+      } else if (style === 'taper') {
+        const tp = bracketChildTaperPaths(parent, own, dir, trunkX);
         tp.trunkPaths.forEach(p => add(p.d, p.color, 6));
         tp.stubPaths.forEach(p => add(p.d, p.color));
       } else if (bracket) {
-        bracketChildPaths(parent, group, dir, style === 'bracket-sharp' ? 0 : undefined, trunkX).forEach(p => add(p.d, p.color));
+        bracketChildPaths(parent, own, dir, style === 'bracket-sharp' ? 0 : undefined, trunkX).forEach(p => add(p.d, p.color));
       } else {
-        group.forEach(k => {
+        own.forEach(k => {
           if (!labelled) add(connectorPath(x1, parent.y, k.x, k.y), k.bg);
           else if (style === 'curved') {
             const sx = x1 + dir * space.arm, ex = k.x - dir * space.tail;
@@ -1307,7 +1454,7 @@ function computeConnectors() {
 
       // 우클릭·더블클릭으로 선을 고를 수 있도록 가로·세로 구간을 기록
       group.forEach(k => {
-        const bend = bracket || labelled ? trunkX : (x1 + k.x) / 2;
+        const bend = shared.has(k.id) ? shared.get(k.id).trunkX : bracket || labelled ? trunkX : (x1 + k.x) / 2;
         segments.push({ id: parent.id, key, x1, y1: parent.y, x2: bend, y2: parent.y });
         segments.push({ id: parent.id, key, x1: bend, y1: parent.y, x2: bend, y2: k.y });
         segments.push({ id: k.id, key: 'edgeLabel', x1: bend, y1: k.y, x2: k.x, y2: k.y });
@@ -1319,6 +1466,11 @@ function computeConnectors() {
         labels.push({ id: parent.id, key, text: parent[key], x: x1 + dir * (TITLE_LEAD + labelWidth(parent[key]) / 2), y: parent.y });
       }
     });
+  });
+  shared.forEach((g, id) => {
+    const n = getNode(id);
+    if (style === 'curved') g.ends.forEach(e => add(curvedPath(e.x, e.y, n.x, n.y), n.bg));
+    else bracketPaths(n.x, n.y, n.bg || '#999', g.ends, style === 'bracket-sharp' ? 0 : 14, g.trunkX).forEach(p => add(p.d, p.color));
   });
   return { paths, labels, segments };
 }
@@ -1436,14 +1588,19 @@ function bracketChildPaths(parent, kids, dir, radius = 14, trunkX) {
     return [{ d: elbowPath(x1, parent.y, kids[0].x, kids[0].y, trunkX, radius), color: kids[0].bg }];
   }
 
-  const ys = [...kids.map(k => k.y), parent.y];
+  return bracketPaths(x1, parent.y, parent.bg || '#999', kids, radius, trunkX);
+}
+
+// 점 (x1, y1) 에서 세로선(trunkX)을 거쳐 여러 끝점으로
+function bracketPaths(x1, y1, armColor, kids, radius, trunkX) {
+  const ys = [...kids.map(k => k.y), y1];
   const top = Math.min(...ys), bottom = Math.max(...ys);
-  const armColor = parent.bg || '#999';
+  if (bottom - top < 1) return kids.map(k => ({ d: `M ${x1} ${y1} L ${k.x} ${k.y}`, color: k.bg || '#999' }));
 
   // 세로선 끝에 가로선이 하나만 닿으면 그곳이 모서리: 둥글게 꺾음 (선끼리 겹치지 않게 그만큼 세로선을 줄임)
   const corner = (y, toward) => {
     const here = kids.filter(k => Math.abs(k.y - y) < 1);
-    const parentHere = Math.abs(parent.y - y) < 1;
+    const parentHere = Math.abs(y1 - y) < 1;
     if (here.length + (parentHere ? 1 : 0) !== 1) return null;
     const end = parentHere ? x1 : here[0].x;
     const next = Math.min(...ys.map(v => (v - y) * toward).filter(d => d >= 1)); // 다음 갈림길까지 거리
@@ -1462,7 +1619,7 @@ function bracketChildPaths(parent, kids, dir, radius = 14, trunkX) {
   const rounded = new Set(corners.filter(Boolean).map(c => c.kid));
   const paths = corners.filter(Boolean).map(c => c.path);
   // 모서리가 아닌 부모 가지(rounded에 undefined가 없을 때)와 자식 가지는 직선
-  if (!rounded.has(undefined)) paths.push({ d: `M ${x1} ${parent.y} L ${trunkX} ${parent.y}`, color: armColor });
+  if (!rounded.has(undefined)) paths.push({ d: `M ${x1} ${y1} L ${trunkX} ${y1}`, color: armColor });
   paths.push({
     d: `M ${trunkX} ${top + (corners[0] ? corners[0].r : 0)} L ${trunkX} ${bottom - (corners[1] ? corners[1].r : 0)}`,
     color: armColor
@@ -1571,7 +1728,7 @@ function buildNodeEl(n) {
 
   const handle = document.createElement('div');
   handle.className = 'mm-connect-handle';
-  handle.title = '드래그하여 다른 노드와 연결';
+  handle.title = '드래그하여 다른 노드와 연결 (한 노드를 여러 곳에 연결 가능)';
   el.appendChild(handle);
 
   attachNodeEvents(el, n.id, span, handle);
@@ -1836,7 +1993,7 @@ function attachNodeEvents(el, id, textEl, handleEl) {
   });
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault(); e.stopPropagation();
-    selectNode(id);
+    if (!(App.selectedIds.size > 1 && App.selectedIds.has(id))) selectNode(id);
     openContextMenuForNode(id, e.clientX, e.clientY);
   });
 
@@ -2055,7 +2212,7 @@ document.addEventListener('pointerup', (e) => {
     const temp = document.getElementById('temp-connect-line');
     if (temp) temp.remove();
     if (targetEl && targetEl.dataset.id !== connectState.fromId) {
-      reparentNode(targetEl.dataset.id, connectState.fromId);
+      connectNodes(connectState.fromId, targetEl.dataset.id);
     }
     connectState = null;
     return;
@@ -2265,6 +2422,10 @@ function openContextMenuForNode(id, clientX, clientY) {
   const n = getNode(id);
   const theme = THEMES.find(t => t.id === App.current.theme) || THEMES[0];
 
+  if (App.selectedIds.size > 1 && App.selectedIds.has(id)) {
+    const ids = Array.from(App.selectedIds);
+    menu.appendChild(cmItem(`🔗 선택한 ${ids.length}개 노드의 공통 자식 추가`, () => addSharedChild(ids, id)));
+  }
   menu.appendChild(cmItem('➕ 자식 노드 추가', () => addChildNode(id))).title = '단축키: Tab';
   menu.appendChild(cmItem('➕ 형제 노드 추가', () => addSiblingNode(id))).title = '단축키: Enter';
   menu.appendChild(cmItem('✏️ 이름 바꾸기', () => focusNodeText(id, true))).title = '단축키: F2';
@@ -2284,6 +2445,13 @@ function openContextMenuForNode(id, clientX, clientY) {
     }
   }
   if (n.parentId) menu.appendChild(cmItem(lineTextMenuLabel('edgeLabel'), () => editLineText(id, 'edgeLabel')));
+  if (n.extraParents?.length) {
+    [n.parentId, ...n.extraParents].forEach(pid => {
+      const text = getNode(pid).text.replace(/\s+/g, ' ');
+      const short = text.length > 14 ? text.slice(0, 14) + '…' : text;
+      menu.appendChild(cmItem(`✂ '${short}' 연결 끊기`, () => unlinkParent(id, pid)));
+    });
+  }
   const sep1 = document.createElement('div'); sep1.className = 'cm-sep'; menu.appendChild(sep1);
 
   const colorRow = document.createElement('div'); colorRow.className = 'cm-row';
@@ -2789,9 +2957,11 @@ function buildExportSvg() {
   svg += `<rect width="100%" height="100%" fill="${theme.bg}"/>`;
 
   const { paths, labels } = computeConnectors();
+  svg += '<g opacity="0.75">';
   paths.forEach(p => {
-    svg += `<path d="${p.d}" transform="translate(${-minX}, ${-minY})" stroke="${p.color}" stroke-width="${p.width}" stroke-linecap="round" fill="none" opacity="0.75"/>`;
+    svg += `<path d="${p.d}" transform="translate(${-minX}, ${-minY})" stroke="${p.color}" stroke-width="${p.width}" stroke-linecap="round" fill="none"/>`;
   });
+  svg += '</g>';
   // SVG는 줄바꿈을 무시하므로 줄마다 tspan으로 나눔
   const tspans = (text, x, lineH) => text.split('\n')
     .map((line, i) => `<tspan x="${x}" dy="${i ? lineH : 0}">${escapeHtml(line)}</tspan>`).join('');
