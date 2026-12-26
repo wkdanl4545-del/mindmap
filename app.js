@@ -1740,11 +1740,16 @@ function buildNodeEl(n) {
 const IMG_DEFAULT = 200, IMG_MIN = 40, IMG_MAX = 1200;
 const imageSizes = new Map(); // 원본 크기: 알아야 그리는 즉시 노드 크기를 정확히 잴 수 있음
 
+// 자르기는 원본을 그대로 두고 보여 줄 영역만 기록 (원본 크기에 대한 비율)
+const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
+
 function imageBox(n) {
   const natural = imageSizes.get(n.image);
   if (!natural) return null;
-  const width = n.imageWidth || Math.round(natural.w * Math.min(1, IMG_DEFAULT / natural.w, IMG_DEFAULT / natural.h));
-  return { width, height: Math.round(width * natural.h / natural.w) };
+  const crop = n.imageCrop || FULL_CROP;
+  const w = natural.w * crop.w, h = natural.h * crop.h;
+  const width = n.imageWidth || Math.round(w * Math.min(1, IMG_DEFAULT / w, IMG_DEFAULT / h));
+  return { width, height: Math.round(width * h / w) };
 }
 
 function loadImageSize(src) {
@@ -1763,20 +1768,41 @@ function appendNodeImage(el, n) {
   el.classList.add('has-image');
   const row = document.createElement('div'); row.className = 'mm-thumb-row';
   const box = document.createElement('div'); box.className = 'mm-thumb-box';
+  const thumb = document.createElement('div');
+  thumb.className = 'mm-thumb';
+  thumb.title = '두 번 누르면 크게 보기';
   const img = document.createElement('img');
-  img.src = n.image; img.className = 'mm-thumb'; img.draggable = false;
-  img.title = '두 번 누르면 크게 보기';
+  img.src = n.image; img.draggable = false;
+  thumb.appendChild(img);
   const size = imageBox(n);
-  if (size) { img.style.width = size.width + 'px'; img.style.height = size.height + 'px'; }
-  else loadImageSize(n.image);
+  if (size) {
+    thumb.style.width = size.width + 'px'; thumb.style.height = size.height + 'px';
+    const crop = n.imageCrop || FULL_CROP;
+    // 비율(%)로 배치해 크기를 조절해도 같은 영역이 보이게 함
+    Object.assign(img.style, {
+      width: 100 / crop.w + '%', height: 100 / crop.h + '%',
+      left: -100 * crop.x / crop.w + '%', top: -100 * crop.y / crop.h + '%'
+    });
+  } else {
+    thumb.classList.add('loading');
+    loadImageSize(n.image);
+  }
+
+  const cut = document.createElement('button');
+  cut.className = 'mm-img-crop';
+  cut.textContent = '✂';
+  cut.title = '이미지 자르기';
+  cut.addEventListener('pointerdown', (e) => e.stopPropagation());
+  cut.addEventListener('dblclick', (e) => e.stopPropagation());
+  cut.addEventListener('click', (e) => { e.stopPropagation(); selectNode(n.id); openCropper(n.id); });
 
   const grip = document.createElement('div');
   grip.className = 'mm-img-resize';
   grip.title = '끌어서 이미지 크기 조절';
-  grip.addEventListener('pointerdown', (e) => startImageResize(e, n.id, img, grip));
+  grip.addEventListener('pointerdown', (e) => startImageResize(e, n.id, thumb, grip));
   grip.addEventListener('dblclick', (e) => e.stopPropagation());
 
-  box.append(img, grip);
+  box.append(thumb, cut, grip);
   row.appendChild(box);
   el.appendChild(row);
 }
@@ -1839,14 +1865,132 @@ function removeImage(id) {
   snapshot();
   n.image = null;
   delete n.imageWidth;
+  delete n.imageCrop;
   rearrangeAfterResize(id);
 }
 
-function openImageViewer(src) {
+// ---- 이미지 자르기 ----
+function openCropper(id) {
+  const n = getNode(id);
+  if (!n || !n.image || !imageSizes.get(n.image)) return;
+
+  const view = document.createElement('div'); view.id = 'image-cropper';
+  const hint = document.createElement('div'); hint.className = 'crop-hint';
+  hint.textContent = '남길 부분을 마우스로 끌어 선택하세요';
+  const stage = document.createElement('div'); stage.className = 'crop-stage';
+  const img = document.createElement('img'); img.src = n.image; img.draggable = false;
+  const sel = document.createElement('div'); sel.className = 'crop-sel';
+  ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].forEach(dir => {
+    const h = document.createElement('div');
+    h.className = 'crop-h ' + dir; h.dataset.dir = dir;
+    sel.appendChild(h);
+  });
+  stage.append(img, sel);
+
+  let rect = { ...(n.imageCrop || FULL_CROP) };
+  const isFull = r => r.x < 0.005 && r.y < 0.005 && r.w > 0.99 && r.h > 0.99;
+  const paint = () => Object.assign(sel.style, {
+    left: rect.x * 100 + '%', top: rect.y * 100 + '%', width: rect.w * 100 + '%', height: rect.h * 100 + '%'
+  });
+  paint();
+
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const box = img.getBoundingClientRect();
+    const clamp = v => Math.min(1, Math.max(0, v));
+    const at = ev => ({ x: clamp((ev.clientX - box.left) / box.width), y: clamp((ev.clientY - box.top) / box.height) });
+    const start = at(e), orig = { ...rect };
+    const dir = e.target.dataset.dir;
+    // 손잡이: 크기 조절 / 선택 영역 안: 이동 / 그 밖(또는 전체가 선택된 상태): 새로 선택
+    const moving = !dir && e.target === sel && !isFull(rect);
+    const move = (ev) => {
+      const p = at(ev);
+      if (moving) {
+        rect.x = Math.min(1 - orig.w, Math.max(0, orig.x + p.x - start.x));
+        rect.y = Math.min(1 - orig.h, Math.max(0, orig.y + p.y - start.y));
+      } else {
+        let l = orig.x, t = orig.y, r = orig.x + orig.w, b = orig.y + orig.h;
+        if (!dir) { l = start.x; t = start.y; r = p.x; b = p.y; }
+        else {
+          if (dir.includes('w')) l = p.x;
+          if (dir.includes('e')) r = p.x;
+          if (dir.includes('n')) t = p.y;
+          if (dir.includes('s')) b = p.y;
+        }
+        rect = { x: Math.min(l, r), y: Math.min(t, b), w: Math.abs(r - l), h: Math.abs(b - t) };
+      }
+      paint();
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      // 누르기만 했거나 너무 작으면 원래 선택으로
+      if (rect.w * box.width < 10 || rect.h * box.height < 10) { rect = orig; paint(); }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+
+  const close = () => { view.remove(); window.removeEventListener('keydown', onKey, true); };
+  const apply = () => { close(); cropImage(id, isFull(rect) ? null : rect); };
+  const onKey = (e) => {
+    e.stopPropagation(); e.preventDefault();
+    if (e.key === 'Escape') close();
+    else if (e.key === 'Enter') apply();
+  };
+
+  const bar = document.createElement('div'); bar.className = 'crop-bar';
+  [['원본 전체', () => { rect = { ...FULL_CROP }; paint(); }], ['취소 (Esc)', close], ['자르기 (Enter)', apply]].forEach(([name, onClick]) => {
+    const btn = document.createElement('button');
+    btn.textContent = name;
+    btn.addEventListener('click', onClick);
+    bar.appendChild(btn);
+  });
+
+  view.append(hint, stage, bar);
+  view.addEventListener('click', (e) => e.stopPropagation());
+  view.addEventListener('pointerdown', (e) => e.stopPropagation());
+  view.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('keydown', onKey, true);
+  document.body.appendChild(view);
+}
+
+function cropImage(id, rect) {
+  const n = getNode(id);
+  const before = n.imageCrop || FULL_CROP, after = rect || FULL_CROP;
+  if (['x', 'y', 'w', 'h'].every(k => Math.abs(before[k] - after[k]) < 0.001)) return;
+  const natural = imageSizes.get(n.image), shown = imageBox(n);
+  // 남긴 부분은 보던 배율을 유지하되, 너무 작아지면 보이도록 키움 (전보다 커지지는 않음)
+  const scale = shown.width / (natural.w * before.w);
+  const w = natural.w * after.w * scale, h = natural.h * after.h * scale;
+  const oldLong = Math.max(shown.width, shown.height);
+  const long = Math.min(oldLong, Math.max(Math.max(w, h), Math.min(IMG_DEFAULT, oldLong)));
+  snapshot();
+  if (rect) n.imageCrop = { ...rect }; else delete n.imageCrop;
+  n.imageWidth = Math.round(Math.max(IMG_MIN, w * long / Math.max(w, h)));
+  rearrangeAfterResize(id);
+}
+
+function openImageViewer(n) {
   const view = document.createElement('div');
   view.id = 'image-viewer';
   const img = document.createElement('img');
-  img.src = src;
+  img.src = n.image;
+  if (n.imageCrop) {
+    const crop = n.imageCrop, full = new Image();
+    full.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(full.naturalWidth * crop.w));
+      canvas.height = Math.max(1, Math.round(full.naturalHeight * crop.h));
+      canvas.getContext('2d').drawImage(full, full.naturalWidth * crop.x, full.naturalHeight * crop.y,
+        full.naturalWidth * crop.w, full.naturalHeight * crop.h, 0, 0, canvas.width, canvas.height);
+      img.src = canvas.toDataURL();
+    };
+    full.src = n.image;
+  }
   view.appendChild(img);
   view.title = '눌러서 닫기 (Esc)';
   const close = () => { view.remove(); window.removeEventListener('keydown', onKey, true); };
@@ -1988,7 +2132,7 @@ function attachNodeEvents(el, id, textEl, handleEl) {
     // 끌기용 포인터 캡처 때문에 대상이 노드로 잡히므로 누른 위치로 이미지인지 확인
     const hit = document.elementFromPoint(e.clientX, e.clientY);
     if (hit && hit.classList.contains('mm-img-resize')) return;
-    if (hit && hit.classList.contains('mm-thumb')) openImageViewer(getNode(id).image);
+    if (hit && hit.closest('.mm-thumb')) openImageViewer(getNode(id));
     else focusNodeText(id, true);
   });
   el.addEventListener('contextmenu', (e) => {
@@ -2490,7 +2634,8 @@ function openContextMenuForNode(id, clientX, clientY) {
       sizeRow.appendChild(btn);
     });
     menu.appendChild(sizeRow);
-    menu.appendChild(cmItem('🔍 이미지 크게 보기', () => openImageViewer(n.image)));
+    menu.appendChild(cmItem('✂️ 이미지 자르기', () => openCropper(id)));
+    menu.appendChild(cmItem('🔍 이미지 크게 보기', () => openImageViewer(n)));
     menu.appendChild(cmItem('🚫 이미지 빼기', () => removeImage(id)));
   }
   menu.appendChild(cmItem('😀 아이콘 삽입', () => { App.selectedNodeId = id; document.getElementById('btn-icon').click(); }));
@@ -2656,7 +2801,7 @@ document.getElementById('file-image-input').addEventListener('change', (e) => {
       imageSizes.set(data, { w: probe.naturalWidth || IMG_DEFAULT, h: probe.naturalHeight || IMG_DEFAULT });
       const id = App.selectedNodeId;
       if (!id || !getNode(id)) return;
-      applyToSelected(n => { n.image = data; delete n.imageWidth; });
+      applyToSelected(n => { n.image = data; delete n.imageWidth; delete n.imageCrop; });
       rearrangeAfterResize(id);
     };
     probe.onerror = () => alert('이미지를 읽을 수 없습니다.');
@@ -2993,12 +3138,15 @@ function buildExportSvg() {
     const textFill = noBox ? (n.bg || textColor) : textColor;
     const lineH = (n.fontSize || 14) * 1.3;
     let textMidY = y;
-    const thumb = n.image && liveEl && liveEl.querySelector('img.mm-thumb');
+    const thumb = n.image && liveEl && imageSizes.get(n.image) && liveEl.querySelector('.mm-thumb');
     if (thumb) {
       // 화면에 보이는 위치 그대로: 테두리 안쪽 기준 좌표를 상자 기준으로 바꿈
       const boxTop = y - boxH / 2;
       const thumbBox = thumb.parentElement;
-      svg += `<image x="${rectLeft + liveEl.clientLeft + thumbBox.offsetLeft}" y="${boxTop + liveEl.clientTop + thumbBox.offsetTop}" width="${thumb.offsetWidth}" height="${thumb.offsetHeight}" href="${escapeHtml(n.image)}" preserveAspectRatio="xMidYMid meet" />`;
+      const natural = imageSizes.get(n.image), crop = n.imageCrop || FULL_CROP;
+      // 안쪽 svg 의 viewBox 로 잘라낸 영역만 보이게 함
+      svg += `<svg x="${rectLeft + liveEl.clientLeft + thumbBox.offsetLeft}" y="${boxTop + liveEl.clientTop + thumbBox.offsetTop}" width="${thumb.offsetWidth}" height="${thumb.offsetHeight}" viewBox="${crop.x * natural.w} ${crop.y * natural.h} ${crop.w * natural.w} ${crop.h * natural.h}" preserveAspectRatio="none">` +
+        `<image width="${natural.w}" height="${natural.h}" href="${escapeHtml(n.image)}" preserveAspectRatio="none" /></svg>`;
       const span = liveEl.querySelector('.mm-text');
       textMidY = boxTop + liveEl.clientTop + span.offsetTop + span.offsetHeight / 2;
     }
