@@ -158,7 +158,24 @@ input[type=color] { padding: 2px; width: 32px; height: 30px; }
 .mm-node.selected { outline: 3px solid #4a63e7; outline-offset: 2px; }
 .mm-node .mm-text { outline: none; min-width: 0; }
 .mm-node .mm-text[contenteditable="true"] { cursor: text; background: rgba(255,255,255,.5); border-radius: 4px; }
-.mm-node img.mm-thumb { max-width: 60px; max-height: 60px; border-radius: 6px; display: block; }
+.mm-node.has-image { flex-wrap: wrap; justify-content: center; }
+.mm-node.has-image.shape-pill { border-radius: 24px; }
+.mm-thumb-row { flex-basis: 100%; display: flex; justify-content: center; }
+.mm-thumb-box { position: relative; }
+.mm-node img.mm-thumb { max-width: none; border-radius: 6px; display: block; }
+.mm-node img.mm-thumb:not([style]) { max-width: 200px; max-height: 200px; }
+.mm-img-resize {
+  position: absolute; right: -5px; bottom: -5px; width: 14px; height: 14px; box-sizing: border-box;
+  background: #fff; border: 2px solid #4a63e7; border-radius: 3px; cursor: nwse-resize; display: none;
+  touch-action: none;
+}
+.mm-node.side-left .mm-img-resize { right: auto; left: -5px; cursor: nesw-resize; }
+.mm-node:hover .mm-img-resize, .mm-node.selected .mm-img-resize { display: block; }
+#image-viewer {
+  position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,.82);
+  display: flex; align-items: center; justify-content: center; cursor: zoom-out;
+}
+#image-viewer img { max-width: 94vw; max-height: 94vh; background: #fff; }
 .mm-node .mm-icon { font-size: 16px; }
 .mm-collapse-badge {
   position: absolute; min-width: 20px; height: 20px; padding: 0 4px; box-sizing: border-box; white-space: nowrap;

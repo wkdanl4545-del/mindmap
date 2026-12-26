@@ -1538,6 +1538,7 @@ function buildNodeEl(n) {
   el.style.left = (n.x + OFFSET) + 'px';
   el.style.top = (n.y + OFFSET) + 'px';
   const side = nodeHorizontalSide(n);
+  if (side === 'left') el.classList.add('side-left');
   el.style.transform = side === 'left' ? 'translate(-100%, -50%)' : side === 'right' ? 'translate(0%, -50%)' : 'translate(-50%, -50%)';
   if (n.shape === 'none') {
     el.style.background = 'transparent';
@@ -1555,11 +1556,7 @@ function buildNodeEl(n) {
   el.style.fontFamily = n.fontFamily || DEFAULT_FONT;
   el.dataset.id = n.id;
 
-  if (n.image) {
-    const img = document.createElement('img');
-    img.src = n.image; img.className = 'mm-thumb';
-    el.appendChild(img);
-  }
+  if (n.image) appendNodeImage(el, n);
   if (n.icon) {
     const ic = document.createElement('span');
     ic.className = 'mm-icon'; ic.textContent = n.icon;
@@ -1579,6 +1576,161 @@ function buildNodeEl(n) {
 
   attachNodeEvents(el, n.id, span, handle);
   return el;
+}
+
+// ===================== 노드 이미지: 크기 조절 / 크게 보기 =====================
+
+const IMG_DEFAULT = 200, IMG_MIN = 40, IMG_MAX = 1200;
+const imageSizes = new Map(); // 원본 크기: 알아야 그리는 즉시 노드 크기를 정확히 잴 수 있음
+
+function imageBox(n) {
+  const natural = imageSizes.get(n.image);
+  if (!natural) return null;
+  const width = n.imageWidth || Math.round(natural.w * Math.min(1, IMG_DEFAULT / natural.w, IMG_DEFAULT / natural.h));
+  return { width, height: Math.round(width * natural.h / natural.w) };
+}
+
+function loadImageSize(src) {
+  if (imageSizes.has(src)) return;
+  imageSizes.set(src, null);
+  const probe = new Image();
+  probe.onload = () => {
+    imageSizes.set(src, { w: probe.naturalWidth || IMG_DEFAULT, h: probe.naturalHeight || IMG_DEFAULT });
+    // 편집 중인 글이 있으면 다시 그리지 않음 (입력하던 내용이 사라짐)
+    if (App.current && !document.querySelector('.mm-text[contenteditable="true"]')) render();
+  };
+  probe.src = src;
+}
+
+function appendNodeImage(el, n) {
+  el.classList.add('has-image');
+  const row = document.createElement('div'); row.className = 'mm-thumb-row';
+  const box = document.createElement('div'); box.className = 'mm-thumb-box';
+  const img = document.createElement('img');
+  img.src = n.image; img.className = 'mm-thumb'; img.draggable = false;
+  img.title = '두 번 누르면 크게 보기';
+  const size = imageBox(n);
+  if (size) { img.style.width = size.width + 'px'; img.style.height = size.height + 'px'; }
+  else loadImageSize(n.image);
+
+  const grip = document.createElement('div');
+  grip.className = 'mm-img-resize';
+  grip.title = '끌어서 이미지 크기 조절';
+  grip.addEventListener('pointerdown', (e) => startImageResize(e, n.id, img, grip));
+  grip.addEventListener('dblclick', (e) => e.stopPropagation());
+
+  box.append(img, grip);
+  row.appendChild(box);
+  el.appendChild(row);
+}
+
+function startImageResize(e, id, img, grip) {
+  if (e.button !== 0) return;
+  e.stopPropagation(); e.preventDefault();
+  selectNode(id);
+  const n = getNode(id);
+  const startX = e.clientX, startY = e.clientY;
+  const startW = img.offsetWidth, ratio = img.offsetHeight / img.offsetWidth || 1;
+  // 왼쪽 가지의 노드는 왼쪽으로 커지므로 손잡이도 왼쪽 아래에 있고 방향이 반대
+  const side = nodeHorizontalSide(n);
+  const dir = side === 'left' ? -1 : 1;
+  const factor = side === 'center' ? 2 : 1;
+  let width = startW;
+  grip.setPointerCapture && grip.setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    const dx = (ev.clientX - startX) * dir * factor / App.zoom;
+    const dy = (ev.clientY - startY) / ratio / App.zoom;
+    const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+    width = Math.round(Math.min(IMG_MAX, Math.max(IMG_MIN, startW + delta)));
+    img.style.width = width + 'px';
+    img.style.height = Math.round(width * ratio) + 'px';
+  };
+  const end = () => {
+    grip.removeEventListener('pointermove', move);
+    grip.removeEventListener('pointerup', end);
+    grip.removeEventListener('pointercancel', end);
+    if (width !== startW) resizeImage(id, width);
+  };
+  grip.addEventListener('pointermove', move);
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+}
+
+// 크기를 바꾼 뒤 겹치지 않게 간격을 다시 맞춤 (실행취소 한 번으로 함께 되돌아감)
+function resizeImage(id, width) {
+  const n = getNode(id);
+  snapshot();
+  if (width) n.imageWidth = width; else delete n.imageWidth;
+  rearrangeAfterResize(id);
+}
+
+function rearrangeAfterResize(id) {
+  render();
+  // 개별 노드는 자동 정렬하면 자리를 옮기게 되므로 그대로 둠
+  if (id !== App.current.rootId && !isDescendant(App.current.rootId, id)) { persistCurrentProject(); return; }
+  const n = getNode(id);
+  const x = n.x, y = n.y;
+  autoArrange({ afterDrop: true });
+  // 크기를 바꾼 노드가 화면에서 제자리에 있도록 이동
+  App.pan.x += (x - n.x) * App.zoom;
+  App.pan.y += (y - n.y) * App.zoom;
+  updateZoomTransform();
+}
+
+function removeImage(id) {
+  const n = getNode(id);
+  snapshot();
+  n.image = null;
+  delete n.imageWidth;
+  rearrangeAfterResize(id);
+}
+
+function openImageViewer(src) {
+  const view = document.createElement('div');
+  view.id = 'image-viewer';
+  const img = document.createElement('img');
+  img.src = src;
+  view.appendChild(img);
+  view.title = '눌러서 닫기 (Esc)';
+  const close = () => { view.remove(); window.removeEventListener('keydown', onKey, true); };
+  // 크게 보는 동안에는 편집 단축키가 동작하지 않게 함
+  const onKey = (e) => { e.stopPropagation(); e.preventDefault(); if (e.key === 'Escape') close(); };
+  view.addEventListener('click', (e) => { e.stopPropagation(); close(); });
+  view.addEventListener('pointerdown', (e) => e.stopPropagation());
+  window.addEventListener('keydown', onKey, true);
+  document.body.appendChild(view);
+}
+
+// 지도 한 개가 통째로 클라우드 문서 하나(최대 1MB)에 저장되므로 큰 이미지는 줄여서 넣음
+function shrinkImage(dataUrl) {
+  return new Promise((resolve) => {
+    if (dataUrl.length < 300000 || dataUrl.startsWith('data:image/gif') || dataUrl.startsWith('data:image/svg')) {
+      resolve(dataUrl); return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      let max = 1600, quality = 0.9, out = dataUrl;
+      for (let i = 0; i < 6 && out.length >= 300000; i++) {
+        const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        let next = canvas.toDataURL('image/webp', quality);
+        if (!next.startsWith('data:image/webp')) {
+          ctx.globalCompositeOperation = 'destination-over';
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+          next = canvas.toDataURL('image/jpeg', quality);
+        }
+        if (next.length < out.length) out = next;
+        max = Math.round(max * 0.8); quality -= 0.05;
+      }
+      resolve(out);
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
 }
 
 // 노드가 화면에 붙은 뒤에 호출해야 실제 너비를 재서 버튼이 노드에 가려지지 않음
@@ -1623,7 +1775,7 @@ function isDark(hex) {
 function resolveTextAlign(n) {
   if (n.textAlign === 'left' || n.textAlign === 'right') return n.textAlign;
   // 가운데를 직접 고른 값은 'middle' ('center'는 예전 기본값이라 자동으로 취급)
-  if (n.textAlign === 'middle' || n.id === App.current.rootId) return 'center';
+  if (n.textAlign === 'middle' || n.id === App.current.rootId || n.image) return 'center';
   // 'auto', 예전 기본값이던 'center', 또는 미설정 -> 가지 방향에 따라 자동 정렬
   const root = getNode(App.current.rootId);
   return n.x < root.x ? 'right' : 'left';
@@ -1676,7 +1828,11 @@ function attachNodeEvents(el, id, textEl, handleEl) {
   });
   el.addEventListener('dblclick', (e) => {
     e.stopPropagation();
-    focusNodeText(id, true);
+    // 끌기용 포인터 캡처 때문에 대상이 노드로 잡히므로 누른 위치로 이미지인지 확인
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    if (hit && hit.classList.contains('mm-img-resize')) return;
+    if (hit && hit.classList.contains('mm-thumb')) openImageViewer(getNode(id).image);
+    else focusNodeText(id, true);
   });
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -2154,7 +2310,21 @@ function openContextMenuForNode(id, clientX, clientY) {
   });
   menu.appendChild(alignRow);
 
-  menu.appendChild(cmItem('🖼 이미지 삽입', () => { App.selectedNodeId = id; document.getElementById('file-image-input').click(); }));
+  menu.appendChild(cmItem(n.image ? '🖼 이미지 바꾸기' : '🖼 이미지 삽입', () => { App.selectedNodeId = id; document.getElementById('file-image-input').click(); }));
+  if (n.image) {
+    const sizeRow = document.createElement('div'); sizeRow.className = 'cm-row';
+    [[120, '작게'], [240, '보통'], [480, '크게'], [800, '아주 크게']].forEach(([width, name]) => {
+      const btn = document.createElement('button');
+      btn.textContent = name;
+      btn.title = `이미지 너비 ${width}px`;
+      btn.className = 'cm-align' + (n.imageWidth === width ? ' selected' : '');
+      btn.addEventListener('click', () => { closeContextMenu(); resizeImage(id, width); });
+      sizeRow.appendChild(btn);
+    });
+    menu.appendChild(sizeRow);
+    menu.appendChild(cmItem('🔍 이미지 크게 보기', () => openImageViewer(n.image)));
+    menu.appendChild(cmItem('🚫 이미지 빼기', () => removeImage(id)));
+  }
   menu.appendChild(cmItem('😀 아이콘 삽입', () => { App.selectedNodeId = id; document.getElementById('btn-icon').click(); }));
 
   const sep2 = document.createElement('div'); sep2.className = 'cm-sep'; menu.appendChild(sep2);
@@ -2312,7 +2482,18 @@ document.getElementById('file-image-input').addEventListener('change', (e) => {
   const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = () => applyToSelected(n => n.image = reader.result);
+  reader.onload = () => shrinkImage(reader.result).then((data) => {
+    const probe = new Image();
+    probe.onload = () => {
+      imageSizes.set(data, { w: probe.naturalWidth || IMG_DEFAULT, h: probe.naturalHeight || IMG_DEFAULT });
+      const id = App.selectedNodeId;
+      if (!id || !getNode(id)) return;
+      applyToSelected(n => { n.image = data; delete n.imageWidth; });
+      rearrangeAfterResize(id);
+    };
+    probe.onerror = () => alert('이미지를 읽을 수 없습니다.');
+    probe.src = data;
+  });
   reader.readAsDataURL(file);
   e.target.value = '';
 });
@@ -2641,7 +2822,17 @@ function buildExportSvg() {
     const textX = align === 'left' ? rectLeft + 8 : align === 'right' ? rectLeft + approxW - 8 : boxCenterX;
     const textFill = noBox ? (n.bg || textColor) : textColor;
     const lineH = (n.fontSize || 14) * 1.3;
-    const firstY = y + 5 - (text.split('\n').length - 1) * lineH / 2;
+    let textMidY = y;
+    const thumb = n.image && liveEl && liveEl.querySelector('img.mm-thumb');
+    if (thumb) {
+      // 화면에 보이는 위치 그대로: 테두리 안쪽 기준 좌표를 상자 기준으로 바꿈
+      const boxTop = y - boxH / 2;
+      const thumbBox = thumb.parentElement;
+      svg += `<image x="${rectLeft + liveEl.clientLeft + thumbBox.offsetLeft}" y="${boxTop + liveEl.clientTop + thumbBox.offsetTop}" width="${thumb.offsetWidth}" height="${thumb.offsetHeight}" href="${escapeHtml(n.image)}" preserveAspectRatio="xMidYMid meet" />`;
+      const span = liveEl.querySelector('.mm-text');
+      textMidY = boxTop + liveEl.clientTop + span.offsetTop + span.offsetHeight / 2;
+    }
+    const firstY = textMidY + 5 - (text.split('\n').length - 1) * lineH / 2;
     svg += `<text x="${textX}" y="${firstY}" font-size="${n.fontSize||14}" font-weight="${n.bold?700:400}" fill="${textFill}" text-anchor="${anchor}" font-family="${(n.fontFamily || DEFAULT_FONT).replace(/'/g, '')}">${tspans(text, textX, lineH)}</text>`;
   });
 
